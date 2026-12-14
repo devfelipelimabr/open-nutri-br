@@ -1,0 +1,13 @@
+{
+  "name": "opennutri-br-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "npm --prefix web install --no-audit --no-fund",
+    "dev": "npm --prefix web run dev:aistudio",
+    "build": "npm --prefix web run build",
+    "start": "NODE_ENV=production PORT=${PORT:-3000} npm --prefix web start",
+    "lint": "npm --prefix web run typecheck",
+    "test": "npm --prefix web test"
+  }
+}
