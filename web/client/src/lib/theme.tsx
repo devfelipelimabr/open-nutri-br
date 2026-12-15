@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { ThemePreference } from '@mobile/data/repositories/settings';
+import { getThemeColorForMode } from './pwaHelpers';
 
 interface ThemeContextValue {
   preference: ThemePreference;
@@ -38,6 +39,8 @@ export function ThemeProvider({ children, initial = 'system' }: { children: Reac
   useEffect(() => {
     document.documentElement.dataset.theme = resolved;
     localStorage.setItem('opennutri_theme', preference);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', getThemeColorForMode(resolved));
   }, [preference, resolved]);
 
   return (

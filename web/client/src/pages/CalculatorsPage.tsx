@@ -66,20 +66,21 @@ export function CalculatorsPage() {
 
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <div className="page-header">
+      <div className="page-header page-header-compact">
         <div>
           <h1>Calculadoras clínicas</h1>
           <p>
-            Escolha primeiro o público para ver apenas os métodos cientificamente validados para aquela faixa etária.
+            Escolha o público para ver apenas métodos validados para aquela faixa etária{' '}
+            <span className="meta-sep" aria-hidden="true">·</span>{' '}
+            <strong className="tabular">{filtered.length} métodos</strong>
           </p>
         </div>
-        <span className="badge badge-primary">{filtered.length} métodos</span>
       </div>
 
       {/* Público-primeiro */}
-      <div className="card stack">
+      <div className="card stack calc-filter-card">
         <div className="overline">Para quem é o cálculo?</div>
-        <div className="chips">
+        <div className="chips chips-scroll" role="group" aria-label="Faixa etária">
           {AUDIENCES.map((a) => (
             <button
               key={a.key}
@@ -93,8 +94,8 @@ export function CalculatorsPage() {
           ))}
         </div>
 
-        <div className="row" style={{ gap: 10 }}>
-          <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
+        <div className="calc-search-row">
+          <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
             <IoSearchOutline
               size={18}
               style={{ position: 'absolute', left: 13, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-subtle)' }}
@@ -105,7 +106,7 @@ export function CalculatorsPage() {
               style={{ paddingLeft: 38 }}
               value={term}
               onChange={(e) => setTerm(e.target.value)}
-              placeholder="Buscar por nome ou método (ex.: IMC, Harris, OMS, NRS, CKD-EPI)..."
+              placeholder="Buscar método (ex.: IMC, Harris, OMS, NRS)..."
               aria-label="Buscar calculadora"
             />
           </div>
@@ -120,7 +121,7 @@ export function CalculatorsPage() {
           </button>
         </div>
 
-        <div className="chips">
+        <div className="chips chips-scroll" role="group" aria-label="Área clínica">
           <button
             type="button"
             className={`chip ${area === 'todas' ? 'selected' : ''}`}
@@ -149,17 +150,11 @@ export function CalculatorsPage() {
       ) : (
         byArea.map(({ module: mod, categories }) => (
           <section key={mod.key} className="stack">
-            <div className="row" style={{ marginTop: 4 }}>
-              <span
-                style={{
-                  width: 12,
-                  height: 12,
-                  borderRadius: 999,
-                  background: `var(--${mod.colorKey}-fill)`,
-                  display: 'inline-block',
-                }}
-              />
+            <div className="calc-area-head">
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>{mod.label}</h2>
+              <span className="subtle small tabular">
+                {categories.reduce((acc, c) => acc + c.entries.length, 0)} métodos
+              </span>
             </div>
 
             {categories.map((cat) => (

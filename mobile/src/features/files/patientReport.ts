@@ -85,7 +85,7 @@ export function buildPatientReportHtml(input: {
 </style></head>
 <body>
   <div class="header">
-    <div><h1>Ficha nutricional</h1><div class="muted">${escape(professional || 'OpenNutri BR')}</div></div>
+    <div><h1>Ficha nutricional</h1><div class="muted">${escape(professional || 'NutriVínculo')}</div></div>
     <div class="muted">Gerado em ${escape(formatDateTime(generatedAt.toISOString()))}</div>
   </div>
   <div><b>${escape(patient.name)}</b></div>
@@ -102,6 +102,6 @@ export function buildPatientReportHtml(input: {
       : '<p class="muted">Nenhum cálculo salvo.</p>'
   }
 
-  <footer>Documento gerado pelo OpenNutri BR. Os cálculos seguem os métodos e referências científicas indicados no aplicativo e não substituem o julgamento clínico do profissional.</footer>
+  <footer>Documento gerado pelo NutriVínculo. Os cálculos seguem os métodos e referências científicas indicados no aplicativo e não substituem o julgamento clínico do profissional.</footer>
 </body></html>`;
 }

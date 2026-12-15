@@ -1,14 +1,54 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, type ReactNode } from 'react';
-import { api, type AuthUser } from './api';
+import { api, setMemorySessionToken, type ActiveTenant, type AuthUser } from './api';
+import { extractOAuthExchangeCodeFromHash } from './tenantContext';
 import { useTheme } from './theme';
+
+let initialOAuthExchangePromise: Promise<void> | null = null;
+
+function consumeInitialOAuthExchange(): Promise<void> | null {
+  if (typeof window === 'undefined') return null;
+  if (initialOAuthExchangePromise) return initialOAuthExchangePromise;
+
+  const { code, cleanHash } = extractOAuthExchangeCodeFromHash(window.location.hash);
+  if (!code) return null;
+
+  const nextUrl = `${window.location.pathname}${window.location.search}${cleanHash}`;
+  window.history.replaceState(null, '', nextUrl);
+
+  initialOAuthExchangePromise = api
+    .googleExchange(code)
+    .then((exchanged) => {
+      setMemorySessionToken(exchanged.sessionToken);
+    })
+    .catch(() => {
+      // Se o código expirou, /api/auth/me ainda validará o cookie HttpOnly gravado no callback.
+    })
+    .finally(() => {
+      initialOAuthExchangePromise = null;
+    });
+
+  return initialOAuthExchangePromise;
+}
 
 interface AuthContextValue {
   user: AuthUser | null;
   allowRegistration: boolean;
+  googleAuthEnabled: boolean;
+  googleCallbackUrl: string;
+  baseDomain: string | null;
+  tenant: ActiveTenant | null;
+  tenantMismatch: boolean;
+  userTenantUrl: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
+  register: (params: {
+    name: string;
+    email: string;
+    password: string;
+    subdomain?: string;
+    clinicName?: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -19,7 +59,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['auth', 'me'],
-    queryFn: api.me,
+    queryFn: async () => {
+      const pending = consumeInitialOAuthExchange();
+      if (pending) await pending;
+      return api.me();
+    },
     staleTime: 60_000,
     retry: false,
   });
@@ -27,21 +71,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const user = data?.user ?? null;
 
   const login = async (email: string, password: string) => {
-    await api.login({ email, password });
+    const res = await api.login({ email, password });
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
     await qc.invalidateQueries();
     await refetch();
   };
 
-  const register = async (name: string, email: string, password: string) => {
-    await api.register({ name, email, password });
+  const register = async (params: {
+    name: string;
+    email: string;
+    password: string;
+    subdomain?: string;
+    clinicName?: string;
+  }) => {
+    const res = await api.register(params);
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
     await qc.invalidateQueries();
     await refetch();
   };
 
   const logout = async () => {
-    await api.logout();
-    qc.clear();
-    await refetch();
+    try {
+      await api.logout();
+    } finally {
+      setMemorySessionToken(null);
+      qc.clear();
+      await refetch();
+    }
   };
 
   return (
@@ -49,11 +105,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user,
         allowRegistration: data?.allowRegistration ?? true,
+        googleAuthEnabled: data?.googleAuthEnabled ?? false,
+        googleCallbackUrl: data?.googleCallbackUrl ?? '',
+        baseDomain: data?.baseDomain ?? null,
+        tenant: data?.tenant ?? null,
+        tenantMismatch: data?.tenantMismatch ?? false,
+        userTenantUrl: data?.userTenantUrl ?? null,
         loading: isLoading,
         login,
         register,
         logout,
         refresh: async () => {
+          await qc.invalidateQueries({ queryKey: ['auth', 'me'] });
           await refetch();
         },
       }}
@@ -70,12 +133,12 @@ export function useAuth() {
 }
 
 export function useSettings() {
-  const { user } = useAuth();
+  const { user, tenantMismatch } = useAuth();
   const { setPreference } = useTheme();
   const query = useQuery({
     queryKey: ['settings'],
     queryFn: api.getSettings,
-    enabled: !!user,
+    enabled: !!user && !tenantMismatch,
     staleTime: 30_000,
   });
 

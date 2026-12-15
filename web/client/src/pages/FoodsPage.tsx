@@ -42,12 +42,15 @@ export function FoodsPage() {
 
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <div className="page-header">
+      <div className="page-header page-header-compact">
         <div>
           <h1>Tabela TACO (4ª edição)</h1>
-          <p>597 alimentos brasileiros (NEPA-UNICAMP, 2011) com valores por 100 g e conversão de porção.</p>
+          <p>
+            NEPA-UNICAMP (2011) com valores por 100 g e conversão de porção{' '}
+            <span className="meta-sep" aria-hidden="true">·</span>{' '}
+            <strong className="tabular">{results.length} alimentos</strong>
+          </p>
         </div>
-        <span className="badge badge-primary">{results.length} alimentos</span>
       </div>
 
       <div className="card stack">
@@ -79,7 +82,7 @@ export function FoodsPage() {
         </div>
       </div>
 
-      <div className="card table-wrap" style={{ padding: 0 }}>
+      <div className="card table-wrap taco-desktop-table" style={{ padding: 0 }}>
         <table className="data-table">
           <thead>
             <tr>
@@ -107,15 +110,44 @@ export function FoodsPage() {
                     {f.group}
                   </div>
                 </td>
-                <td className="tabular">{formatTacoValue(f.energy_kcal)} kcal</td>
-                <td className="tabular">{formatTacoValue(f.protein_g)} g</td>
-                <td className="tabular">{formatTacoValue(f.carbohydrate_g)} g</td>
-                <td className="tabular">{formatTacoValue(f.lipid_g)} g</td>
-                <td className="tabular">{formatTacoValue(f.fiber_g)} g</td>
+                <td className="tabular nowrap">{formatTacoValue(f.energy_kcal)} kcal</td>
+                <td className="tabular nowrap">{formatTacoValue(f.protein_g)} g</td>
+                <td className="tabular nowrap">{formatTacoValue(f.carbohydrate_g)} g</td>
+                <td className="tabular nowrap">{formatTacoValue(f.lipid_g)} g</td>
+                <td className="tabular nowrap">{formatTacoValue(f.fiber_g)} g</td>
               </tr>
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="taco-mobile-list" role="list" aria-label="Alimentos da Tabela TACO">
+        {results.slice(0, 120).map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            className="taco-mobile-card"
+            onClick={() => {
+              setSelected(f);
+              setPortion('100');
+            }}
+          >
+            <div className="taco-mobile-head">
+              <strong className="taco-mobile-name">{f.name}</strong>
+              <span className="taco-mobile-kcal tabular">{formatTacoValue(f.energy_kcal)} kcal</span>
+            </div>
+            <div className="taco-mobile-group">{f.group}</div>
+            <div className="taco-mobile-macros tabular">
+              <span>P {formatTacoValue(f.protein_g)} g</span>
+              <span aria-hidden="true">·</span>
+              <span>C {formatTacoValue(f.carbohydrate_g)} g</span>
+              <span aria-hidden="true">·</span>
+              <span>L {formatTacoValue(f.lipid_g)} g</span>
+              <span aria-hidden="true">·</span>
+              <span>Fibra {formatTacoValue(f.fiber_g)} g</span>
+            </div>
+          </button>
+        ))}
       </div>
       {results.length > 120 && (
         <p className="muted small">Mostrando os primeiros 120 de {results.length} resultados. Digite mais para filtrar.</p>

@@ -1,5 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
+import {
+  IoBookOutline,
+  IoCheckboxOutline,
+  IoChevronForward,
+  IoCloudDownloadOutline,
+  IoLogOutOutline,
+  IoNutritionOutline,
+  IoRestaurantOutline,
+  IoShieldCheckmarkOutline,
+} from 'react-icons/io5';
 import { Link, useNavigate } from 'react-router-dom';
 import changelog from '@mobile/data/changelog.json';
 import licenses from '@mobile/data/licenses.json';
@@ -7,21 +17,37 @@ import type { ThemePreference } from '@mobile/data/repositories/settings';
 import { CATALOG } from '@mobile/domain/catalog';
 import { AUDIT_STATUS_LABELS } from '@mobile/domain/methodAudit';
 import { formatDateTime } from '@mobile/lib/format';
+import { PWAInstallButton } from '../components/PWAControls';
 import { toast } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { useAuth, useSettings } from '../lib/auth';
+import {
+  clearPreviewTenantSlug,
+  DEFAULT_ROOT_DOMAIN,
+  getTenantShareUrl,
+  normalizeSlugClient,
+} from '../lib/tenantContext';
 import { useTheme } from '../lib/theme';
 
 type Section = 'perfil' | 'seguranca' | 'referencias' | 'sobre';
 
 export function MorePage() {
-  const { user, logout, refresh } = useAuth();
+  const { user, baseDomain, logout, refresh } = useAuth();
   const { data: settingsData } = useSettings();
   const { preference, setPreference } = useTheme();
   const qc = useQueryClient();
   const navigate = useNavigate();
 
   const [section, setSection] = useState<Section>('perfil');
+
+  // Tenant / subdomain form
+  const [clinicName, setClinicName] = useState('');
+  const [subdomain, setSubdomain] = useState('');
+  const [slugCheck, setSlugCheck] = useState<{
+    checking: boolean;
+    available: boolean | null;
+    error: string | null;
+  }>({ checking: false, available: null, error: null });
 
   // Profile form
   const [name, setName] = useState('');
@@ -31,12 +57,51 @@ export function MorePage() {
 
   useEffect(() => {
     const p = settingsData?.settings.profile;
-    if (!p) return;
-    setName(p.name || user?.name || '');
-    setCrnNumber(p.crn_number || '');
-    setCrnState(p.crn_state || '');
-    setSpecialty(p.specialty || '');
+    if (p) {
+      setName(p.name || user?.name || '');
+      setCrnNumber(p.crn_number || '');
+      setCrnState(p.crn_state || '');
+      setSpecialty(p.specialty || '');
+    }
+    if (user) {
+      setClinicName(user.clinic_name || '');
+      setSubdomain(user.subdomain || '');
+    }
   }, [settingsData, user]);
+
+  useEffect(() => {
+    const clean = subdomain.trim().toLowerCase();
+    if (!clean || clean === user?.subdomain) {
+      setSlugCheck({ checking: false, available: null, error: null });
+      return;
+    }
+    let cancelled = false;
+    setSlugCheck({ checking: true, available: null, error: null });
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.checkSubdomain(clean);
+        if (!cancelled) {
+          setSlugCheck({ checking: false, available: res.available, error: res.error });
+        }
+      } catch {
+        if (!cancelled) setSlugCheck({ checking: false, available: null, error: null });
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [subdomain, user?.subdomain]);
+
+  const saveTenant = useMutation({
+    mutationFn: () => api.updateTenant({ subdomain: subdomain.trim(), clinicName: clinicName.trim() }),
+    onSuccess: async (res) => {
+      toast.show(`Subdomínio atualizado para "${res.user.subdomain}".`);
+      clearPreviewTenantSlug();
+      await refresh();
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao atualizar subdomínio.'),
+  });
 
   const saveProfile = useMutation({
     mutationFn: () =>
@@ -74,15 +139,20 @@ export function MorePage() {
 
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
-  const [delPass, setDelPass] = useState('');
+  const [delConfirm, setDelConfirm] = useState('');
 
   const changePassword = useMutation({
     mutationFn: () => api.changePassword(currPass, newPass),
-    onSuccess: () => {
+    onSuccess: async () => {
       setCurrPass('');
       setNewPass('');
-      toast.show('Senha alterada. Outras sessões foram encerradas.');
+      toast.show(
+        user?.has_password
+          ? 'Senha alterada. Outras sessões foram encerradas.'
+          : 'Senha local definida com sucesso.',
+      );
       void qc.invalidateQueries({ queryKey: ['sessions'] });
+      await refresh();
     },
     onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao alterar senha.'),
   });
@@ -96,9 +166,11 @@ export function MorePage() {
   });
 
   const deleteAccount = useMutation({
-    mutationFn: () => api.deleteAccount(delPass),
+    mutationFn: () =>
+      api.deleteAccount(user?.has_password ? { password: delConfirm } : { confirmEmail: delConfirm }),
     onSuccess: async () => {
       toast.show('Conta e banco de dados excluídos.');
+      clearPreviewTenantSlug();
       await logout();
       navigate('/entrar', { replace: true });
     },
@@ -121,16 +193,84 @@ export function MorePage() {
           <h1>Configurações e conta</h1>
           <p>Perfil profissional (usado nos PDFs), aparência, segurança, referências e sobre o projeto.</p>
         </div>
+        <button
+          type="button"
+          className="btn btn-outline"
+          onClick={async () => {
+            await logout();
+            navigate('/entrar', { replace: true });
+          }}
+        >
+          <IoLogOutOutline size={17} />
+          <span>Sair da conta</span>
+        </button>
       </div>
 
-      {/* Atalhos extras no mobile */}
-      <div className="chips">
-        <Link to="/planos" className="chip">Planos alimentares</Link>
-        <Link to="/alimentos" className="chip">Tabela TACO</Link>
-        <Link to="/tarefas" className="chip">Tarefas</Link>
-        <Link to="/ajuda" className="chip">Central de ajuda</Link>
-        <Link to="/backup" className="chip">Backup cifrado</Link>
-      </div>
+      {/* Atalhos extras no mobile — lista nativa estruturada */}
+      <nav className="more-shortcuts-card" aria-label="Mais ferramentas">
+        {user?.is_admin && (
+          <Link to="/admin" className="more-shortcut-row">
+            <span className="more-shortcut-icon more-shortcut-icon-primary" aria-hidden="true">
+              <IoShieldCheckmarkOutline size={19} />
+            </span>
+            <span className="more-shortcut-body">
+              <strong>Painel SaaS</strong>
+              <span>Gestão de clínicas, planos e leads</span>
+            </span>
+            <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+          </Link>
+        )}
+        <Link to="/planos" className="more-shortcut-row">
+          <span className="more-shortcut-icon" aria-hidden="true">
+            <IoRestaurantOutline size={19} />
+          </span>
+          <span className="more-shortcut-body">
+            <strong>Planos alimentares</strong>
+            <span>Cardápios, refeições e recordatórios</span>
+          </span>
+          <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+        </Link>
+        <Link to="/alimentos" className="more-shortcut-row">
+          <span className="more-shortcut-icon" aria-hidden="true">
+            <IoNutritionOutline size={19} />
+          </span>
+          <span className="more-shortcut-body">
+            <strong>Tabela TACO</strong>
+            <span>597 alimentos brasileiros e porções</span>
+          </span>
+          <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+        </Link>
+        <Link to="/tarefas" className="more-shortcut-row">
+          <span className="more-shortcut-icon" aria-hidden="true">
+            <IoCheckboxOutline size={19} />
+          </span>
+          <span className="more-shortcut-body">
+            <strong>Tarefas clínicas</strong>
+            <span>Pendências e retornos com prazo</span>
+          </span>
+          <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+        </Link>
+        <Link to="/backup" className="more-shortcut-row">
+          <span className="more-shortcut-icon" aria-hidden="true">
+            <IoCloudDownloadOutline size={19} />
+          </span>
+          <span className="more-shortcut-body">
+            <strong>Backup cifrado</strong>
+            <span>Exportação e restauração AES-256-GCM</span>
+          </span>
+          <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+        </Link>
+        <Link to="/ajuda" className="more-shortcut-row">
+          <span className="more-shortcut-icon" aria-hidden="true">
+            <IoBookOutline size={19} />
+          </span>
+          <span className="more-shortcut-body">
+            <strong>Central de ajuda</strong>
+            <span>Guias rápidos de uso e atalhos</span>
+          </span>
+          <IoChevronForward size={18} className="more-shortcut-chevron" aria-hidden="true" />
+        </Link>
+      </nav>
 
       <div className="tabs">
         <button type="button" className={`tab ${section === 'perfil' ? 'active' : ''}`} onClick={() => setSection('perfil')}>
@@ -195,6 +335,90 @@ export function MorePage() {
             </div>
           </form>
 
+          {user && (
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                saveTenant.mutate();
+              }}
+              className="card stack"
+            >
+              <div className="row-between">
+                <div className="card-title" style={{ margin: 0 }}>
+                  Subdomínio e clínica
+                </div>
+                <span className="tenant-pill">{user.subdomain}</span>
+              </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                Seu espaço isolado possui endereço próprio. Em produção com domínio curinga configurado, clientes
+                acessam diretamente pelo subdomínio.
+              </p>
+              <div className="grid-2">
+                <div className="field">
+                  <label htmlFor="tenant-clinic-name">Nome da clínica / consultório</label>
+                  <input
+                    id="tenant-clinic-name"
+                    className="input"
+                    maxLength={80}
+                    value={clinicName}
+                    onChange={(e) => setClinicName(e.target.value)}
+                    placeholder="Ex.: Clínica Raiz Nutrição"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="tenant-subdomain">Subdomínio exclusivo</label>
+                  <div className="subdomain-group">
+                    <input
+                      id="tenant-subdomain"
+                      className="input"
+                      required
+                      minLength={3}
+                      maxLength={40}
+                      value={subdomain}
+                      onChange={(e) => setSubdomain(normalizeSlugClient(e.target.value))}
+                    />
+                    <span className="subdomain-suffix">{baseDomain ? `.${baseDomain}` : `.${DEFAULT_ROOT_DOMAIN}`}</span>
+                  </div>
+                  {slugCheck.checking ? (
+                    <span className="muted small">Verificando…</span>
+                  ) : slugCheck.available === true ? (
+                    <span className="small" style={{ color: 'var(--success)', fontWeight: 700 }}>
+                      Disponível
+                    </span>
+                  ) : slugCheck.error ? (
+                    <span className="small" style={{ color: 'var(--danger)', fontWeight: 700 }}>
+                      {slugCheck.error}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={saveTenant.isPending || slugCheck.available === false}
+                >
+                  Salvar subdomínio
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={async () => {
+                    const url = getTenantShareUrl(user.subdomain, baseDomain);
+                    try {
+                      await navigator.clipboard.writeText(url);
+                      toast.show('Endereço do subdomínio copiado.');
+                    } catch {
+                      toast.show(url);
+                    }
+                  }}
+                >
+                  Copiar endereço do espaço
+                </button>
+              </div>
+            </form>
+          )}
+
           <div className="card stack">
             <div className="card-title">Aparência</div>
             <div className="chips">
@@ -216,11 +440,29 @@ export function MorePage() {
               ))}
             </div>
           </div>
+
+          <PWAInstallButton variant="card" />
         </div>
       )}
 
       {section === 'seguranca' && (
         <div className="stack">
+          {user && (
+            <div className="card stack">
+              <div className="row-between">
+                <div className="card-title" style={{ margin: 0 }}>
+                  Método de acesso
+                </div>
+                <span className="badge badge-primary">
+                  {user.auth_provider === 'google' ? 'Google Auth' : 'E-mail e senha'}
+                </span>
+              </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                Conta vinculada a <strong>{user.email}</strong> no subdomínio <strong>{user.subdomain}</strong>.
+              </p>
+            </div>
+          )}
+
           <form
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
@@ -228,21 +470,25 @@ export function MorePage() {
             }}
             className="card stack"
           >
-            <div className="card-title">Alterar senha</div>
+            <div className="card-title">{user?.has_password ? 'Alterar senha' : 'Definir senha local'}</div>
             <div className="grid-2">
+              {user?.has_password && (
+                <div className="field">
+                  <label htmlFor="sec-curr-pass">Senha atual</label>
+                  <input
+                    id="sec-curr-pass"
+                    className="input"
+                    type="password"
+                    required
+                    value={currPass}
+                    onChange={(e) => setCurrPass(e.target.value)}
+                  />
+                </div>
+              )}
               <div className="field">
-                <label>Senha atual</label>
+                <label htmlFor="sec-new-pass">Nova senha (mín. 8 caracteres)</label>
                 <input
-                  className="input"
-                  type="password"
-                  required
-                  value={currPass}
-                  onChange={(e) => setCurrPass(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label>Nova senha (mín. 8 caracteres)</label>
-                <input
+                  id="sec-new-pass"
                   className="input"
                   type="password"
                   required
@@ -254,7 +500,7 @@ export function MorePage() {
             </div>
             <div>
               <button type="submit" className="btn btn-primary" disabled={changePassword.isPending}>
-                Atualizar senha
+                {user?.has_password ? 'Atualizar senha' : 'Definir senha'}
               </button>
             </div>
           </form>
@@ -306,11 +552,11 @@ export function MorePage() {
               <input
                 className="input"
                 style={{ maxWidth: 280 }}
-                type="password"
+                type={user?.has_password ? 'password' : 'email'}
                 required
-                placeholder="Confirme sua senha"
-                value={delPass}
-                onChange={(e) => setDelPass(e.target.value)}
+                placeholder={user?.has_password ? 'Confirme sua senha' : 'Digite seu e-mail para confirmar'}
+                value={delConfirm}
+                onChange={(e) => setDelConfirm(e.target.value)}
               />
               <button type="submit" className="btn btn-danger" disabled={deleteAccount.isPending}>
                 Excluir permanentemente
@@ -364,7 +610,7 @@ export function MorePage() {
       {section === 'sobre' && (
         <div className="stack">
           <div className="card stack">
-            <div className="card-title">OpenNutri BR — Versão Web</div>
+            <div className="card-title">NutriVínculo — Versão Web</div>
             <p style={{ margin: 0 }}>
               Software livre (GPL-3.0-or-later) de apoio clínico para nutricionistas brasileiros. Reaproveita
               diretamente as 55 calculadoras auditadas, a tabela TACO 4ª edição (597 alimentos), as curvas oficiais da
@@ -407,7 +653,7 @@ export function MorePage() {
           <div className="card stack">
             <div className="card-title">Licenças de código aberto ({(licenses as unknown[]).length} pacotes)</div>
             <p className="muted small" style={{ margin: 0 }}>
-              OpenNutri BR é distribuído sob licença GNU GPL v3.0 ou posterior.
+              NutriVínculo é distribuído sob licença GNU GPL v3.0 ou posterior.
             </p>
           </div>
         </div>

@@ -51,7 +51,7 @@ export function BackupPage() {
       const { backup } = await api.exportBackup();
       const encrypted = await encryptBackup(JSON.stringify(backup), exportPass, randomBytes);
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadTextFile(`opennutri-backup-${stamp}.onutri.json`, JSON.stringify(encrypted));
+      downloadTextFile(`nutrivinculo-backup-${stamp}.onutri.json`, JSON.stringify(encrypted));
       setExportPass('');
       setExportPassConfirm('');
       toast.show('Backup cifrado exportado com sucesso.');
@@ -81,7 +81,7 @@ export function BackupPage() {
           setPendingEncrypted(null);
         }
       } catch {
-        toast.error('Arquivo inválido (não é um JSON de backup do OpenNutri BR).');
+        toast.error('Arquivo inválido (não é um JSON de backup do NutriVínculo).');
       }
     };
     reader.readAsText(file);

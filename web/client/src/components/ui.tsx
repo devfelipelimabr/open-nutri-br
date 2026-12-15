@@ -77,7 +77,8 @@ export function Modal({
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="row-between" style={{ marginBottom: 14 }}>
+        <div className="modal-handle" aria-hidden="true" />
+        <div className="row-between modal-header">
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>{title}</h2>
           <button type="button" className="btn btn-outline btn-sm" onClick={onClose} aria-label="Fechar">
             Fechar
@@ -149,15 +150,18 @@ export function EvolutionChart({
   return (
     <div className="stack">
       <div className="row-between">
-        <div className="row">
-          <span className="badge badge-primary">
+        <div className="meta-inline">
+          <strong className="tabular">
             Último: {formatNumber(series[series.length - 1].value)} {unit}
-          </span>
+          </strong>
           {delta !== null && (
-            <span className="badge badge-neutral">
-              Variação: {delta > 0 ? '+' : ''}
-              {formatNumber(delta)} {unit}
-            </span>
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular">
+                Variação: {delta > 0 ? '+' : ''}
+                {formatNumber(delta)} {unit}
+              </span>
+            </>
           )}
         </div>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowTable((v) => !v)}>

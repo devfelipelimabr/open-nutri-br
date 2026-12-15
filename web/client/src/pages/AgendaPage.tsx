@@ -202,7 +202,9 @@ export function AgendaPage() {
             <h2 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
               {selectedDay.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}
             </h2>
-            <span className="badge badge-primary">{dayEvents.length}</span>
+            <span className="subtle small tabular" style={{ fontWeight: 700 }}>
+              {dayEvents.length === 1 ? '1 compromisso' : `${dayEvents.length} compromissos`}
+            </span>
           </div>
 
           {dayEvents.length === 0 ? (

@@ -65,7 +65,7 @@ export function buildMealPlanHtml(input: {
 </style></head>
 <body>
   <div class="header">
-    <div><h1>${escape(kindLabel)}</h1><div class="muted">${escape(professional || 'OpenNutri BR')}</div></div>
+    <div><h1>${escape(kindLabel)}</h1><div class="muted">${escape(professional || 'NutriVínculo')}</div></div>
     <div class="muted">${escape(formatDate((plan.reference_date ?? generatedAt.toISOString())))}</div>
   </div>
   ${patientName ? `<p><b>Paciente:</b> ${escape(patientName)}</p>` : ''}
@@ -80,7 +80,7 @@ export function buildMealPlanHtml(input: {
     Fibras ${formatNumber(Math.round(totals.values.fiber_g))} g
   </div>
   ${plan.notes ? `<p><b>Orientações:</b><br>${escape(plan.notes)}</p>` : ''}
-  <footer>Composição calculada com a TACO — Tabela Brasileira de Composição de Alimentos, 4ª ed. (NEPA-UNICAMP, 2011). Gerado pelo OpenNutri BR em ${escape(
+  <footer>Composição calculada com a TACO — Tabela Brasileira de Composição de Alimentos, 4ª ed. (NEPA-UNICAMP, 2011). Gerado pelo NutriVínculo em ${escape(
     formatDate(generatedAt.toISOString()),
   )}.</footer>
 </body></html>`;

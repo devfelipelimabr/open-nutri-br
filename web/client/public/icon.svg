@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="NutriVínculo">
+  <defs>
+    <linearGradient id="nv-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#087E66" />
+      <stop offset="100%" stop-color="#005B48" />
+    </linearGradient>
+    <linearGradient id="nv-leaf" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8CE2C4" />
+      <stop offset="100%" stop-color="#D7F7EB" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#nv-bg)" />
+  <rect x="14" y="14" width="484" height="484" rx="100" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4" />
+  <g transform="translate(-26 4)">
+    <!-- Geometric NV monogram -->
+    <path
+      d="M114 358V166h42l88 122V166h40v192h-40l-90-124v124h-40Z"
+      fill="#F7FAF9"
+    />
+    <path
+      d="M276 166h44l44 134 44-134h42l-66 192h-42l-66-192Z"
+      fill="#F7FAF9"
+    />
+    <!-- Subtle botanical leaf accent -->
+    <path
+      d="M364 146c2-36 30-62 66-62-2 36-30 62-66 62Z"
+      fill="url(#nv-leaf)"
+    />
+    <path
+      d="M364 146c18-18 36-34 54-46"
+      fill="none"
+      stroke="#005B48"
+      stroke-width="4"
+      stroke-linecap="round"
+      stroke-opacity="0.45"
+    />
+  </g>
+</svg>

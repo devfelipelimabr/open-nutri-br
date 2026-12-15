@@ -94,21 +94,354 @@ var require_bfawho2007 = __commonJS({
 
 // server/index.ts
 var import_node_child_process = require("node:child_process");
-var import_node_fs5 = __toESM(require("node:fs"), 1);
-var import_node_path5 = __toESM(require("node:path"), 1);
+var import_node_fs6 = __toESM(require("node:fs"), 1);
+var import_node_path6 = __toESM(require("node:path"), 1);
 
 // server/app.ts
 var import_cookie_parser = __toESM(require("cookie-parser"), 1);
-var import_express3 = __toESM(require("express"), 1);
-var import_node_fs3 = __toESM(require("node:fs"), 1);
-var import_node_path3 = __toESM(require("node:path"), 1);
+var import_express5 = __toESM(require("express"), 1);
+var import_node_fs4 = __toESM(require("node:fs"), 1);
+var import_node_path4 = __toESM(require("node:path"), 1);
 
 // server/db/authStore.ts
-var import_better_sqlite3 = __toESM(require("better-sqlite3"), 1);
 var import_node_crypto = __toESM(require("node:crypto"), 1);
+var import_node_fs2 = __toESM(require("node:fs"), 1);
+var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_util = require("node:util");
+
+// server/lib/adminRules.ts
+var DEFAULT_SAAS_OWNER_EMAIL = "felipelima85@gmail.com";
+var PLAN_TIERS = ["autonomo", "clinica", "enterprise"];
+var ACCOUNT_STATUSES = ["active", "suspended"];
+var USER_ROLES = ["owner", "admin", "member"];
+var INQUIRY_STATUSES = ["novo", "em_contato", "convertido", "arquivado"];
+function normalizeEmail(email) {
+  return (email ?? "").trim().toLowerCase();
+}
+function isOwnerEmail(email, ownerEmail = DEFAULT_SAAS_OWNER_EMAIL) {
+  const cleanUser = normalizeEmail(email);
+  const cleanOwner = normalizeEmail(ownerEmail) || DEFAULT_SAAS_OWNER_EMAIL;
+  return cleanUser.length > 0 && cleanUser === cleanOwner;
+}
+function isValidUserRole(value) {
+  return typeof value === "string" && USER_ROLES.includes(value);
+}
+function isValidAccountStatus(value) {
+  return typeof value === "string" && ACCOUNT_STATUSES.includes(value);
+}
+function isValidPlanTier(value) {
+  return typeof value === "string" && PLAN_TIERS.includes(value);
+}
+function isValidInquiryStatus(value) {
+  return typeof value === "string" && INQUIRY_STATUSES.includes(value);
+}
+function resolveEffectiveRole(email, storedRole, ownerEmail = DEFAULT_SAAS_OWNER_EMAIL) {
+  if (isOwnerEmail(email, ownerEmail)) return "owner";
+  if (storedRole === "admin") return "admin";
+  return "member";
+}
+function canAccessAdmin(role, status) {
+  return status === "active" && (role === "owner" || role === "admin");
+}
+function validateAdminUserMutation(input) {
+  const ownerEmail = input.ownerEmail ?? DEFAULT_SAAS_OWNER_EMAIL;
+  const targetIsOwner = isOwnerEmail(input.target.email, ownerEmail) || input.target.role === "owner";
+  const actorIsOwner = isOwnerEmail(input.actor.email, ownerEmail) || input.actor.role === "owner";
+  const isSelf = input.actor.id === input.target.id;
+  if (targetIsOwner) {
+    if (input.deleteAccount) {
+      return { ok: false, error: "A conta Owner do SaaS n\xE3o pode ser exclu\xEDda." };
+    }
+    if (input.nextStatus === "suspended") {
+      return { ok: false, error: "A conta Owner do SaaS n\xE3o pode ser suspensa." };
+    }
+    if (input.nextRole && input.nextRole !== "owner") {
+      return { ok: false, error: "O papel da conta Owner n\xE3o pode ser alterado." };
+    }
+  }
+  if (isSelf) {
+    if (input.deleteAccount) {
+      return { ok: false, error: "Use a tela de configura\xE7\xF5es da sua conta para excluir seu pr\xF3prio acesso." };
+    }
+    if (input.nextStatus === "suspended") {
+      return { ok: false, error: "Voc\xEA n\xE3o pode suspender a pr\xF3pria conta administrativa." };
+    }
+    if (input.nextRole && input.nextRole !== input.actor.role) {
+      return { ok: false, error: "Voc\xEA n\xE3o pode alterar o pr\xF3prio papel administrativo." };
+    }
+  }
+  if (input.nextRole === "owner" && !targetIsOwner) {
+    return { ok: false, error: "Apenas o e-mail configurado como Owner do SaaS pode ter o papel de Owner." };
+  }
+  if (!actorIsOwner) {
+    if (input.target.role === "admin" || input.target.role === "owner") {
+      return { ok: false, error: "Somente o Owner do SaaS pode gerenciar contas administrativas." };
+    }
+    if (input.nextRole && input.nextRole !== input.target.role) {
+      return { ok: false, error: "Somente o Owner do SaaS pode promover ou remover administradores." };
+    }
+  }
+  return { ok: true };
+}
+
+// server/lib/tenant.ts
+var RESERVED_SUBDOMAINS = /* @__PURE__ */ new Set([
+  "www",
+  "app",
+  "api",
+  "admin",
+  "auth",
+  "login",
+  "entrar",
+  "conta",
+  "contas",
+  "mail",
+  "email",
+  "smtp",
+  "imap",
+  "pop",
+  "ftp",
+  "cdn",
+  "static",
+  "assets",
+  "media",
+  "files",
+  "docs",
+  "help",
+  "ajuda",
+  "support",
+  "suporte",
+  "status",
+  "blog",
+  "site",
+  "portal",
+  "billing",
+  "pagamentos",
+  "checkout",
+  "webhook",
+  "webhooks",
+  "oauth",
+  "callback",
+  "nutrivinculo",
+  "opennutri",
+  "discloud",
+  "localhost",
+  "root",
+  "system",
+  "sistema",
+  "test",
+  "teste",
+  "dev",
+  "staging",
+  "prod"
+]);
+var SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
+var IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+function normalizeSubdomain(raw) {
+  return raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+}
+function validateSubdomain(raw) {
+  const slug = raw.trim().toLowerCase();
+  if (slug.length < 3) {
+    return { ok: false, error: "O subdom\xEDnio precisa ter pelo menos 3 caracteres." };
+  }
+  if (slug.length > 40) {
+    return { ok: false, error: "O subdom\xEDnio pode ter no m\xE1ximo 40 caracteres." };
+  }
+  if (!SUBDOMAIN_RE.test(slug)) {
+    return {
+      ok: false,
+      error: "Use apenas letras min\xFAsculas, n\xFAmeros e h\xEDfen (sem come\xE7ar ou terminar com h\xEDfen)."
+    };
+  }
+  if (RESERVED_SUBDOMAINS.has(slug)) {
+    return { ok: false, error: "Este subdom\xEDnio \xE9 reservado pelo sistema. Escolha outro." };
+  }
+  return { ok: true, slug };
+}
+function extractSubdomainFromHost(rawHost, baseDomain) {
+  if (!rawHost) return null;
+  const firstHost = rawHost.split(",")[0]?.trim().toLowerCase() ?? "";
+  const hostname = firstHost.replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!hostname || hostname === "localhost" || IPV4_RE.test(hostname) || hostname.includes(":")) {
+    return null;
+  }
+  const normalizedBase = baseDomain?.trim().toLowerCase().replace(/^\.+|\.+$/g, "") || "";
+  if (normalizedBase) {
+    if (hostname === normalizedBase || hostname === `www.${normalizedBase}`) return null;
+    const suffix = `.${normalizedBase}`;
+    if (hostname.endsWith(suffix)) {
+      const prefix = hostname.slice(0, -suffix.length);
+      if (!prefix || prefix.includes(".")) return null;
+      return prefix === "www" ? null : prefix;
+    }
+    return null;
+  }
+  for (const localBase of [".localhost", ".lvh.me"]) {
+    if (hostname.endsWith(localBase)) {
+      const prefix = hostname.slice(0, -localBase.length);
+      if (prefix && !prefix.includes(".") && prefix !== "www") {
+        return prefix;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+function buildTenantUrl(slug, baseDomain, fallbackOrigin) {
+  const cleanSlug = slug.trim().toLowerCase();
+  const cleanBase = baseDomain?.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  if (cleanBase) {
+    return `https://${cleanSlug}.${cleanBase}`;
+  }
+  const origin = (fallbackOrigin ?? "").replace(/\/+$/, "");
+  return origin ? `${origin}/?tenant=${encodeURIComponent(cleanSlug)}` : `/?tenant=${encodeURIComponent(cleanSlug)}`;
+}
+
+// server/db/sqlite.ts
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
-var import_node_util = require("node:util");
+var import_sql = __toESM(require("sql.js"), 1);
+var sqlModule = null;
+var initPromise = null;
+async function initSqlite() {
+  if (sqlModule) return sqlModule;
+  if (!initPromise) {
+    initPromise = (0, import_sql.default)().then((mod) => {
+      sqlModule = mod;
+      return mod;
+    });
+  }
+  return initPromise;
+}
+function normalizeParams(params) {
+  if (params.length === 0) return [];
+  return params.map((value) => value === void 0 ? null : value);
+}
+var SqliteFileDb = class {
+  constructor(filePath) {
+    this.filePath = filePath;
+    if (!sqlModule) {
+      throw new Error("SQLite ainda n\xE3o foi inicializado. Chame initSqlite() antes de createApp().");
+    }
+    import_node_fs.default.mkdirSync(import_node_path.default.dirname(filePath), { recursive: true });
+    const existing = import_node_fs.default.existsSync(filePath) ? import_node_fs.default.readFileSync(filePath) : void 0;
+    this.raw = existing && existing.length > 0 ? new sqlModule.Database(existing) : new sqlModule.Database();
+  }
+  filePath;
+  raw;
+  inTransaction = false;
+  closed = false;
+  flush() {
+    if (this.closed || this.inTransaction) return;
+    const data = this.raw.export();
+    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+    import_node_fs.default.writeFileSync(tmpPath, Buffer.from(data));
+    import_node_fs.default.renameSync(tmpPath, this.filePath);
+  }
+  pragma(expression, options) {
+    const trimmed = expression.trim();
+    if (/^(journal_mode|busy_timeout)\s*=/i.test(trimmed)) return void 0;
+    if (options?.simple) {
+      const stmt = this.raw.prepare(`PRAGMA ${trimmed}`);
+      try {
+        if (!stmt.step()) return void 0;
+        const row = stmt.get();
+        return row[0];
+      } finally {
+        stmt.free();
+      }
+    }
+    this.raw.exec(`PRAGMA ${trimmed}`);
+    if (/^user_version\s*=/i.test(trimmed)) {
+      this.flush();
+    }
+    return void 0;
+  }
+  exec(sql) {
+    const trimmed = sql.trim();
+    this.raw.exec(sql);
+    if (/^BEGIN\b/i.test(trimmed) && !/\b(COMMIT|ROLLBACK)\b/i.test(trimmed)) {
+      this.inTransaction = true;
+      return;
+    }
+    if (/^(COMMIT|ROLLBACK)\b/i.test(trimmed)) {
+      this.inTransaction = false;
+      if (/^COMMIT\b/i.test(trimmed)) this.flush();
+      return;
+    }
+    if (!this.inTransaction && !/^PRAGMA\s+foreign_keys\s*=/i.test(trimmed)) {
+      this.flush();
+    }
+  }
+  prepare(sql) {
+    return {
+      run: (...params) => {
+        this.raw.run(sql, normalizeParams(params));
+        const changes = this.raw.getRowsModified();
+        let lastInsertRowid = 0;
+        const idStmt = this.raw.prepare("SELECT last_insert_rowid() AS id");
+        try {
+          if (idStmt.step()) {
+            lastInsertRowid = Number(idStmt.get()[0] ?? 0);
+          }
+        } finally {
+          idStmt.free();
+        }
+        this.flush();
+        return { lastInsertRowid, changes };
+      },
+      get: (...params) => {
+        const stmt = this.raw.prepare(sql);
+        try {
+          stmt.bind(normalizeParams(params));
+          return stmt.step() ? stmt.getAsObject() : void 0;
+        } finally {
+          stmt.free();
+        }
+      },
+      all: (...params) => {
+        const stmt = this.raw.prepare(sql);
+        try {
+          stmt.bind(normalizeParams(params));
+          const rows = [];
+          while (stmt.step()) rows.push(stmt.getAsObject());
+          return rows;
+        } finally {
+          stmt.free();
+        }
+      }
+    };
+  }
+  transaction(fn) {
+    return () => {
+      this.inTransaction = true;
+      this.raw.exec("BEGIN;");
+      try {
+        const result = fn();
+        this.raw.exec("COMMIT;");
+        this.inTransaction = false;
+        this.flush();
+        return result;
+      } catch (error) {
+        this.inTransaction = false;
+        try {
+          this.raw.exec("ROLLBACK;");
+        } catch {
+        }
+        throw error;
+      }
+    };
+  }
+  close() {
+    if (this.closed) return;
+    this.flush();
+    this.closed = true;
+    this.raw.close();
+  }
+};
+
+// server/db/authStore.ts
 var scrypt = (0, import_node_util.promisify)(import_node_crypto.default.scrypt);
 var MIGRATIONS = [
   `
@@ -130,28 +463,84 @@ var MIGRATIONS = [
     expires_at TEXT NOT NULL
   );
   CREATE INDEX sessions_user ON sessions (user_id);
+  `,
+  `
+  ALTER TABLE users ADD COLUMN subdomain TEXT;
+  ALTER TABLE users ADD COLUMN clinic_name TEXT;
+  ALTER TABLE users ADD COLUMN google_sub TEXT;
+  ALTER TABLE users ADD COLUMN avatar_url TEXT;
+  ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'local';
+  CREATE UNIQUE INDEX users_subdomain_unique ON users (lower(subdomain)) WHERE subdomain IS NOT NULL;
+  CREATE UNIQUE INDEX users_google_sub_unique ON users (google_sub) WHERE google_sub IS NOT NULL;
+  `,
+  `
+  ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+  ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+  ALTER TABLE users ADD COLUMN plan_tier TEXT NOT NULL DEFAULT 'autonomo';
+  ALTER TABLE users ADD COLUMN admin_notes TEXT;
+
+  CREATE TABLE platform_settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE clinic_inquiries (
+    id TEXT PRIMARY KEY NOT NULL,
+    contact_name TEXT NOT NULL,
+    contact_email TEXT NOT NULL,
+    clinic_name TEXT NOT NULL,
+    team_size TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'novo',
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX clinic_inquiries_created ON clinic_inquiries (created_at DESC);
+
+  CREATE TABLE admin_audit_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    actor_user_id TEXT NOT NULL,
+    actor_email TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_user_id TEXT,
+    target_email TEXT,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX admin_audit_created ON admin_audit_logs (created_at DESC);
   `
 ];
 var SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
 var MIN_PASSWORD = 8;
 async function hashPassword(password) {
   const salt = import_node_crypto.default.randomBytes(16);
-  const hash = await scrypt(password.normalize("NFC"), salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  const hash = await scrypt(password.normalize("NFC"), salt, SCRYPT.keylen, {
+    N: SCRYPT.N,
+    r: SCRYPT.r,
+    p: SCRYPT.p
+  });
   return ["scrypt", SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString("base64"), hash.toString("base64")].join("$");
 }
 async function verifyPassword(password, stored) {
+  if (!stored) return false;
   const [kind, n, r, p, salt, hash] = stored.split("$");
   if (kind !== "scrypt" || !salt || !hash) return false;
   const expected = Buffer.from(hash, "base64");
-  const actual = await scrypt(password.normalize("NFC"), Buffer.from(salt, "base64"), expected.length, { N: Number(n), r: Number(r), p: Number(p) });
+  const actual = await scrypt(password.normalize("NFC"), Buffer.from(salt, "base64"), expected.length, {
+    N: Number(n),
+    r: Number(r),
+    p: Number(p)
+  });
   return import_node_crypto.default.timingSafeEqual(expected, actual);
 }
 var sha256 = (value) => import_node_crypto.default.createHash("sha256").update(value).digest("hex");
 var AuthStore = class {
-  constructor(dataDir, sessionDays) {
+  constructor(dataDir, sessionDays, ownerEmail = DEFAULT_SAAS_OWNER_EMAIL) {
     this.sessionDays = sessionDays;
-    import_node_fs.default.mkdirSync(dataDir, { recursive: true });
-    this.db = new import_better_sqlite3.default(import_node_path.default.join(dataDir, "contas.sqlite"));
+    this.ownerEmail = ownerEmail.trim().toLowerCase() || DEFAULT_SAAS_OWNER_EMAIL;
+    import_node_fs2.default.mkdirSync(dataDir, { recursive: true });
+    this.db = new SqliteFileDb(import_node_path2.default.join(dataDir, "contas.sqlite"));
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     const version = this.db.pragma("user_version", { simple: true });
@@ -161,21 +550,171 @@ var AuthStore = class {
         this.db.pragma(`user_version = ${v + 1}`);
       })();
     }
+    this.backfillMissingSubdomains();
+    this.syncOwnerRole();
   }
   sessionDays;
   db;
-  async createUser(name, email, password) {
+  ownerEmail;
+  mapUser(row) {
+    const role = resolveEffectiveRole(row.email, row.role, this.ownerEmail);
+    const status = role === "owner" ? "active" : isValidAccountStatus(row.status) ? row.status : "active";
+    const plan_tier = isValidPlanTier(row.plan_tier) ? row.plan_tier : "autonomo";
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      subdomain: row.subdomain ?? "",
+      clinic_name: row.clinic_name ?? null,
+      avatar_url: row.avatar_url ?? null,
+      auth_provider: row.auth_provider === "google" ? "google" : "local",
+      has_password: Boolean(row.password_hash && row.password_hash.startsWith("scrypt$")),
+      role,
+      status,
+      plan_tier,
+      is_admin: canAccessAdmin(role, status),
+      created_at: row.created_at
+    };
+  }
+  syncOwnerRole() {
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const user = { id: import_node_crypto.default.randomBytes(16).toString("hex"), name: name.trim(), email: email.trim().toLowerCase(), created_at: now };
+    this.db.prepare("UPDATE users SET role = 'owner', status = 'active', updated_at = ? WHERE lower(email) = ? AND (role <> 'owner' OR status <> 'active')").run(now, this.ownerEmail);
+  }
+  backfillMissingSubdomains() {
+    const missing = this.db.prepare("SELECT id, name, email FROM users WHERE subdomain IS NULL OR subdomain = ''").all();
+    if (missing.length === 0) return;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    for (const row of missing) {
+      const slug = this.generateUniqueSubdomain(row.name || row.email.split("@")[0] || "clinica");
+      this.db.prepare("UPDATE users SET subdomain = ?, updated_at = ? WHERE id = ?").run(slug, now, row.id);
+    }
+  }
+  isSubdomainAvailable(slug, excludeUserId) {
+    const clean = slug.trim().toLowerCase();
+    const check = validateSubdomain(clean);
+    if (!check.ok) return false;
+    const row = excludeUserId ? this.db.prepare("SELECT id FROM users WHERE lower(subdomain) = ? AND id <> ?").get(check.slug, excludeUserId) : this.db.prepare("SELECT id FROM users WHERE lower(subdomain) = ?").get(check.slug);
+    return !row;
+  }
+  generateUniqueSubdomain(seed) {
+    const normalized = normalizeSubdomain(seed);
+    let base = normalized.length >= 3 ? normalized : `nutri-${normalized || "clinica"}`;
+    if (!validateSubdomain(base).ok) {
+      base = `clinica-${base}`.slice(0, 32).replace(/-+$/g, "");
+    }
+    if (this.isSubdomainAvailable(base)) return base;
+    for (let i = 2; i <= 999; i++) {
+      const suffix = `-${i}`;
+      const candidate = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, "")}${suffix}`;
+      if (this.isSubdomainAvailable(candidate)) return candidate;
+    }
+    return `nutri-${import_node_crypto.default.randomBytes(4).toString("hex")}`;
+  }
+  async createUser(name, email, password, options) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const id = import_node_crypto.default.randomBytes(16).toString("hex");
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const clinicName = options?.clinicName?.trim() ? options.clinicName.trim().slice(0, 80) : null;
+    const subdomain = options?.subdomain ? options.subdomain.trim().toLowerCase() : this.generateUniqueSubdomain(clinicName || cleanName || cleanEmail.split("@")[0] || "clinica");
+    const planTier = options?.planTier && isValidPlanTier(options.planTier) ? options.planTier : this.getPlatformSettings(true).defaultPlan;
+    const role = resolveEffectiveRole(cleanEmail, options?.role ?? "member", this.ownerEmail);
     const passwordHash = await hashPassword(password);
-    this.db.prepare("INSERT INTO users (id, name, email, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(user.id, user.name, user.email, passwordHash, now, now);
-    return user;
+    this.db.prepare(
+      `INSERT INTO users (id, name, email, password_hash, subdomain, clinic_name, auth_provider, role, status, plan_tier, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'local', ?, 'active', ?, ?, ?)`
+    ).run(id, cleanName, cleanEmail, passwordHash, subdomain, clinicName, role, planTier, now, now);
+    return {
+      id,
+      name: cleanName,
+      email: cleanEmail,
+      subdomain,
+      clinic_name: clinicName,
+      avatar_url: null,
+      auth_provider: "local",
+      has_password: true,
+      role,
+      status: "active",
+      plan_tier: planTier,
+      is_admin: canAccessAdmin(role, "active"),
+      created_at: now
+    };
+  }
+  createGoogleUser(params) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const id = import_node_crypto.default.randomBytes(16).toString("hex");
+    const cleanName = params.name.trim() || params.email.split("@")[0] || "Profissional";
+    const cleanEmail = params.email.trim().toLowerCase();
+    const clinicName = params.clinicName?.trim() ? params.clinicName.trim().slice(0, 80) : null;
+    const avatarUrl = params.avatarUrl?.trim() ? params.avatarUrl.trim().slice(0, 500) : null;
+    const planTier = this.getPlatformSettings(true).defaultPlan;
+    const role = resolveEffectiveRole(cleanEmail, "member", this.ownerEmail);
+    let subdomain;
+    if (params.preferredSubdomain && this.isSubdomainAvailable(params.preferredSubdomain)) {
+      subdomain = params.preferredSubdomain.trim().toLowerCase();
+    } else {
+      subdomain = this.generateUniqueSubdomain(clinicName || cleanName || cleanEmail.split("@")[0] || "clinica");
+    }
+    this.db.prepare(
+      `INSERT INTO users (id, name, email, password_hash, subdomain, clinic_name, google_sub, avatar_url, auth_provider, role, status, plan_tier, created_at, updated_at)
+         VALUES (?, ?, ?, '', ?, ?, ?, ?, 'google', ?, 'active', ?, ?, ?)`
+    ).run(id, cleanName, cleanEmail, subdomain, clinicName, params.googleSub, avatarUrl, role, planTier, now, now);
+    return {
+      id,
+      name: cleanName,
+      email: cleanEmail,
+      subdomain,
+      clinic_name: clinicName,
+      avatar_url: avatarUrl,
+      auth_provider: "google",
+      has_password: false,
+      role,
+      status: "active",
+      plan_tier: planTier,
+      is_admin: canAccessAdmin(role, "active"),
+      created_at: now
+    };
+  }
+  linkGoogleAccount(userId, googleSub, avatarUrl) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const cleanAvatar = avatarUrl?.trim() ? avatarUrl.trim().slice(0, 500) : null;
+    this.db.prepare(
+      "UPDATE users SET google_sub = ?, avatar_url = COALESCE(?, avatar_url), updated_at = ? WHERE id = ?"
+    ).run(googleSub, cleanAvatar, now, userId);
+    return this.getUser(userId);
   }
   findByEmail(email) {
-    return this.db.prepare("SELECT * FROM users WHERE email = ?").get(email.trim().toLowerCase());
+    const row = this.db.prepare("SELECT * FROM users WHERE email = ?").get(email.trim().toLowerCase());
+    if (!row) return void 0;
+    return { ...this.mapUser(row), password_hash: row.password_hash, google_sub: row.google_sub };
+  }
+  findByGoogleSub(googleSub) {
+    const row = this.db.prepare("SELECT * FROM users WHERE google_sub = ?").get(googleSub);
+    return row ? this.mapUser(row) : void 0;
+  }
+  findBySubdomain(subdomain) {
+    const row = this.db.prepare("SELECT subdomain, clinic_name, name FROM users WHERE lower(subdomain) = ?").get(subdomain.trim().toLowerCase());
+    if (!row) return void 0;
+    return {
+      subdomain: row.subdomain,
+      clinic_name: row.clinic_name,
+      owner_name: row.name
+    };
   }
   getUser(id) {
-    return this.db.prepare("SELECT id, name, email, created_at FROM users WHERE id = ?").get(id);
+    const row = this.db.prepare("SELECT * FROM users WHERE id = ?").get(id);
+    return row ? this.mapUser(row) : void 0;
+  }
+  updateTenant(userId, subdomain, clinicName) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const cleanSlug = subdomain.trim().toLowerCase();
+    const cleanClinic = clinicName?.trim() ? clinicName.trim().slice(0, 80) : null;
+    this.db.prepare("UPDATE users SET subdomain = ?, clinic_name = ?, updated_at = ? WHERE id = ?").run(cleanSlug, cleanClinic, now, userId);
+    return this.getUser(userId);
+  }
+  hasPassword(userId) {
+    const row = this.db.prepare("SELECT password_hash FROM users WHERE id = ?").get(userId);
+    return Boolean(row?.password_hash && row.password_hash.startsWith("scrypt$"));
   }
   async checkPassword(userId, password) {
     const row = this.db.prepare("SELECT password_hash FROM users WHERE id = ?").get(userId);
@@ -195,13 +734,25 @@ var AuthStore = class {
     const token = import_node_crypto.default.randomBytes(32).toString("base64url");
     const now = /* @__PURE__ */ new Date();
     const expires = new Date(now.getTime() + this.sessionDays * 864e5);
-    this.db.prepare("INSERT INTO sessions (id, token_hash, user_id, user_agent, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(import_node_crypto.default.randomBytes(12).toString("hex"), sha256(token), userId, userAgent?.slice(0, 300) ?? null, now.toISOString(), now.toISOString(), expires.toISOString());
+    this.db.prepare(
+      "INSERT INTO sessions (id, token_hash, user_id, user_agent, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      import_node_crypto.default.randomBytes(12).toString("hex"),
+      sha256(token),
+      userId,
+      userAgent?.slice(0, 300) ?? null,
+      now.toISOString(),
+      now.toISOString(),
+      expires.toISOString()
+    );
     return { token, expires };
   }
-  /** Usuário da sessão, se o token for válido e não tiver expirado. */
+  /** Usuário da sessão, se o token for válido, não tiver expirado e a conta estiver ativa. */
   resolveSession(token) {
     const row = this.db.prepare(
-      `SELECT s.id AS session_id, s.expires_at, s.last_seen_at, u.id, u.name, u.email, u.created_at
+      `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
+                u.id, u.name, u.email, u.password_hash, u.subdomain, u.clinic_name,
+                u.google_sub, u.avatar_url, u.auth_provider, u.role, u.status, u.plan_tier, u.created_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
     ).get(sha256(token));
     if (!row) return null;
@@ -209,10 +760,15 @@ var AuthStore = class {
       this.db.prepare("DELETE FROM sessions WHERE id = ?").run(row.session_id);
       return null;
     }
+    const mapped = this.mapUser(row);
+    if (mapped.status === "suspended") {
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(mapped.id);
+      return null;
+    }
     if (Date.now() - new Date(row.last_seen_at).getTime() > 5 * 6e4) {
       this.db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ?").run((/* @__PURE__ */ new Date()).toISOString(), row.session_id);
     }
-    return { user: { id: row.id, name: row.name, email: row.email, created_at: row.created_at }, sessionId: row.session_id };
+    return { user: mapped, sessionId: row.session_id };
   }
   listSessions(userId, currentId) {
     const rows = this.db.prepare("SELECT id, created_at, last_seen_at, user_agent FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC").all(userId);
@@ -224,8 +780,158 @@ var AuthStore = class {
   deleteOtherSessions(userId, keepId) {
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND id <> ?").run(userId, keepId);
   }
+  revokeAllUserSessions(userId) {
+    const result = this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+    return result.changes;
+  }
   purgeExpired() {
     this.db.prepare("DELETE FROM sessions WHERE expires_at < ?").run((/* @__PURE__ */ new Date()).toISOString());
+  }
+  // ── Administração Global do SaaS ──────────────────────────────────────────
+  getPlatformSettings(defaultAllowRegistration) {
+    const rows = this.db.prepare("SELECT key, value FROM platform_settings").all();
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const rawAllow = map.get("allow_registration");
+    const rawPlan = map.get("default_plan");
+    const rawNotice = map.get("maintenance_notice");
+    return {
+      allowRegistration: rawAllow === void 0 ? defaultAllowRegistration : rawAllow === "true",
+      defaultPlan: isValidPlanTier(rawPlan) ? rawPlan : "autonomo",
+      maintenanceNotice: rawNotice ?? ""
+    };
+  }
+  updatePlatformSettings(patch, defaultAllowRegistration) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const upsert = this.db.prepare(
+      `INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    );
+    this.db.transaction(() => {
+      if (typeof patch.allowRegistration === "boolean") {
+        upsert.run("allow_registration", patch.allowRegistration ? "true" : "false", now);
+      }
+      if (patch.defaultPlan && isValidPlanTier(patch.defaultPlan)) {
+        upsert.run("default_plan", patch.defaultPlan, now);
+      }
+      if (typeof patch.maintenanceNotice === "string") {
+        upsert.run("maintenance_notice", patch.maintenanceNotice.trim().slice(0, 240), now);
+      }
+    })();
+    return this.getPlatformSettings(defaultAllowRegistration);
+  }
+  listUsersForAdmin() {
+    const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+    const rows = this.db.prepare(
+      `SELECT u.*,
+                (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at >= ?) AS active_sessions,
+                (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at
+         FROM users u
+         ORDER BY u.created_at DESC`
+    ).all(nowIso2);
+    return rows.map((row) => ({
+      ...this.mapUser(row),
+      admin_notes: row.admin_notes ?? null,
+      active_sessions: Number(row.active_sessions ?? 0),
+      last_seen_at: row.last_seen_at ?? null
+    }));
+  }
+  updateUserAdmin(userId, patch) {
+    const existing = this.db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+    if (!existing) return void 0;
+    const currentMapped = this.mapUser(existing);
+    const nextRole = patch.role ?? currentMapped.role;
+    const nextStatus = patch.status ?? currentMapped.status;
+    const nextPlan = patch.plan_tier ?? currentMapped.plan_tier;
+    const nextClinic = patch.clinic_name !== void 0 ? patch.clinic_name?.trim() ? patch.clinic_name.trim().slice(0, 80) : null : existing.clinic_name;
+    const nextNotes = patch.admin_notes !== void 0 ? patch.admin_notes?.trim() ? patch.admin_notes.trim().slice(0, 500) : null : existing.admin_notes ?? null;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.db.prepare(
+      "UPDATE users SET role = ?, status = ?, plan_tier = ?, clinic_name = ?, admin_notes = ?, updated_at = ? WHERE id = ?"
+    ).run(nextRole, nextStatus, nextPlan, nextClinic, nextNotes, now, userId);
+    if (nextStatus === "suspended") {
+      this.revokeAllUserSessions(userId);
+    }
+    return this.listUsersForAdmin().find((u) => u.id === userId);
+  }
+  listAllActiveSessions(limit = 100) {
+    const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+    const rows = this.db.prepare(
+      `SELECT s.id, s.user_id, s.user_agent, s.created_at, s.last_seen_at, s.expires_at,
+                u.name AS user_name, u.email AS user_email, COALESCE(u.subdomain, '') AS subdomain
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.expires_at >= ?
+         ORDER BY s.last_seen_at DESC
+         LIMIT ?`
+    ).all(nowIso2, limit);
+    return rows;
+  }
+  getSessionById(sessionId) {
+    return this.db.prepare("SELECT id, user_id FROM sessions WHERE id = ?").get(sessionId);
+  }
+  createClinicInquiry(params) {
+    const id = import_node_crypto.default.randomBytes(12).toString("hex");
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const contactName = params.contactName.trim().slice(0, 120);
+    const contactEmail = params.contactEmail.trim().toLowerCase().slice(0, 160);
+    const clinicName = params.clinicName.trim().slice(0, 120);
+    const teamSize = params.teamSize.trim().slice(0, 32);
+    this.db.prepare(
+      `INSERT INTO clinic_inquiries (id, contact_name, contact_email, clinic_name, team_size, status, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'novo', NULL, ?, ?)`
+    ).run(id, contactName, contactEmail, clinicName, teamSize, now, now);
+    return {
+      id,
+      contact_name: contactName,
+      contact_email: contactEmail,
+      clinic_name: clinicName,
+      team_size: teamSize,
+      status: "novo",
+      notes: null,
+      created_at: now,
+      updated_at: now
+    };
+  }
+  listClinicInquiries() {
+    const rows = this.db.prepare("SELECT * FROM clinic_inquiries ORDER BY created_at DESC LIMIT 200").all();
+    return rows.map((r) => ({
+      ...r,
+      status: isValidInquiryStatus(r.status) ? r.status : "novo"
+    }));
+  }
+  updateClinicInquiry(id, patch) {
+    const existing = this.db.prepare("SELECT * FROM clinic_inquiries WHERE id = ?").get(id);
+    if (!existing) return void 0;
+    const nextStatus = patch.status && isValidInquiryStatus(patch.status) ? patch.status : isValidInquiryStatus(existing.status) ? existing.status : "novo";
+    const nextNotes = patch.notes !== void 0 ? patch.notes?.trim() ? patch.notes.trim().slice(0, 500) : null : existing.notes;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.db.prepare("UPDATE clinic_inquiries SET status = ?, notes = ?, updated_at = ? WHERE id = ?").run(nextStatus, nextNotes, now, id);
+    return {
+      ...existing,
+      status: nextStatus,
+      notes: nextNotes,
+      updated_at: now
+    };
+  }
+  recordAuditLog(entry) {
+    const id = import_node_crypto.default.randomBytes(12).toString("hex");
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.db.prepare(
+      `INSERT INTO admin_audit_logs (id, actor_user_id, actor_email, action, target_user_id, target_email, summary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      entry.actorUserId,
+      entry.actorEmail.trim().toLowerCase(),
+      entry.action.trim().slice(0, 60),
+      entry.targetUserId ?? null,
+      entry.targetEmail ? entry.targetEmail.trim().toLowerCase() : null,
+      entry.summary.trim().slice(0, 320),
+      now
+    );
+  }
+  listAuditLogs(limit = 100) {
+    return this.db.prepare("SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT ?").all(limit);
   }
   close() {
     this.db.close();
@@ -233,9 +939,8 @@ var AuthStore = class {
 };
 
 // server/db/userDb.ts
-var import_better_sqlite32 = __toESM(require("better-sqlite3"), 1);
-var import_node_fs2 = __toESM(require("node:fs"), 1);
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 
 // ../mobile/src/data/db/migrations.ts
 var MIGRATIONS2 = [
@@ -1075,19 +1780,19 @@ function assertFiniteValues(values) {
     if (typeof value !== "number" || !Number.isFinite(value)) throw new InvalidResultError();
   }
 }
-function makeCalculator(config2) {
+function makeCalculator(config) {
   return {
-    slug: config2.slug,
-    module: config2.module,
-    category: config2.category,
-    version: config2.version,
-    reference: config2.reference,
-    lifeStages: config2.lifeStages,
+    slug: config.slug,
+    module: config.module,
+    category: config.category,
+    version: config.version,
+    reference: config.reference,
+    lifeStages: config.lifeStages,
     calculate(inputs) {
-      const values = config2.formula(inputs);
+      const values = config.formula(inputs);
       assertFiniteValues(values);
-      const classification = config2.classifier ? config2.classifier(values, inputs) : null;
-      return { values, classification, formulaVersion: config2.version };
+      const classification = config.classifier ? config.classifier(values, inputs) : null;
+      return { values, classification, formulaVersion: config.version };
     }
   };
 }
@@ -7076,29 +7781,19 @@ function catalogEntry(slug) {
 
 // server/db/userDb.ts
 function adapt(db) {
-  const cache2 = /* @__PURE__ */ new Map();
-  const prepare = (sql) => {
-    let statement = cache2.get(sql);
-    if (!statement) {
-      statement = db.prepare(sql);
-      if (cache2.size > 500) cache2.clear();
-      cache2.set(sql, statement);
-    }
-    return statement;
-  };
   return {
     async execAsync(sql) {
       db.exec(sql);
     },
     async runAsync(sql, params = []) {
-      const result = prepare(sql).run(...params);
+      const result = db.prepare(sql).run(...params);
       return { lastInsertRowId: Number(result.lastInsertRowid), changes: result.changes };
     },
     async getAllAsync(sql, params = []) {
-      return prepare(sql).all(...params);
+      return db.prepare(sql).all(...params);
     },
     async getFirstAsync(sql, params = []) {
-      return prepare(sql).get(...params) ?? null;
+      return db.prepare(sql).get(...params) ?? null;
     }
   };
 }
@@ -7106,13 +7801,13 @@ var MAX_OPEN = 64;
 var UserDatabases = class {
   constructor(dir) {
     this.dir = dir;
-    import_node_fs2.default.mkdirSync(dir, { recursive: true });
+    import_node_fs3.default.mkdirSync(dir, { recursive: true });
   }
   dir;
   open = /* @__PURE__ */ new Map();
   fileOf(userId) {
     if (!/^[a-f0-9]{32}$/.test(userId)) throw new Error("Identificador de usu\xE1rio inv\xE1lido.");
-    return import_node_path2.default.join(this.dir, `${userId}.sqlite`);
+    return import_node_path3.default.join(this.dir, `${userId}.sqlite`);
   }
   async get(userId) {
     const existing = this.open.get(userId);
@@ -7120,7 +7815,7 @@ var UserDatabases = class {
       existing.lastUsed = Date.now();
       return existing;
     }
-    const raw = new import_better_sqlite32.default(this.fileOf(userId));
+    const raw = new SqliteFileDb(this.fileOf(userId));
     raw.pragma("journal_mode = WAL");
     raw.pragma("foreign_keys = ON");
     raw.pragma("busy_timeout = 5000");
@@ -7156,7 +7851,60 @@ var UserDatabases = class {
       this.open.delete(userId);
     }
     for (const suffix of ["", "-wal", "-shm"]) {
-      import_node_fs2.default.rmSync(`${this.fileOf(userId)}${suffix}`, { force: true });
+      import_node_fs3.default.rmSync(`${this.fileOf(userId)}${suffix}`, { force: true });
+    }
+  }
+  /**
+   * Lê apenas contagens agregadas e tamanho em disco do SQLite do consultório
+   * (sem acessar nomes, anamneses ou dados sensíveis de pacientes — LGPD).
+   */
+  async getTenantMetrics(userId) {
+    const file = this.fileOf(userId);
+    if (!import_node_fs3.default.existsSync(file)) {
+      return {
+        dbSizeBytes: 0,
+        patients: 0,
+        consultations: 0,
+        mealPlans: 0,
+        appointments: 0,
+        calculations: 0
+      };
+    }
+    let dbSizeBytes = 0;
+    try {
+      dbSizeBytes = import_node_fs3.default.statSync(file).size;
+    } catch {
+      dbSizeBytes = 0;
+    }
+    try {
+      const counts = await this.run(userId, async (db) => {
+        const countTable = async (table2) => {
+          try {
+            const row = await db.getFirstAsync(`SELECT COUNT(*) AS n FROM ${table2}`);
+            return Number(row?.n ?? 0);
+          } catch {
+            return 0;
+          }
+        };
+        const [patients, consultations, mealPlans, appointments, calculations] = await Promise.all([
+          countTable("patients"),
+          countTable("consultations"),
+          countTable("meal_plans"),
+          countTable("appointments"),
+          countTable("saved_calculations")
+        ]);
+        return { patients, consultations, mealPlans, appointments, calculations };
+      });
+      return { dbSizeBytes, ...counts };
+    } catch {
+      return {
+        dbSizeBytes,
+        patients: 0,
+        consultations: 0,
+        mealPlans: 0,
+        appointments: 0,
+        calculations: 0
+      };
     }
   }
   closeAll() {
@@ -7167,39 +7915,132 @@ var UserDatabases = class {
 
 // server/middleware/auth.ts
 var SESSION_COOKIE = "opennutri_session";
-function isHttpsRequest(req, config2) {
+function isHttpsRequest(req, config) {
+  if (config.cookieSecure) return true;
+  if (req.secure) return true;
   const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-  return config2.cookieSecure || req.secure || forwardedProto === "https";
+  if (forwardedProto === "https") return true;
+  const origin = req.get("origin")?.toLowerCase() ?? "";
+  const referer = req.get("referer")?.toLowerCase() ?? "";
+  if (origin.startsWith("https://") || referer.startsWith("https://")) return true;
+  if (config.appUrl.startsWith("https://") && Boolean(req.get("x-forwarded-for") || req.get("x-forwarded-host") || req.get("cf-connecting-ip"))) {
+    return true;
+  }
+  return false;
 }
-function setSessionCookie(req, res, token, expires, config2) {
-  const https = isHttpsRequest(req, config2);
+function getAllCookieValues(req, name) {
+  const raw = req.headers.cookie;
+  const results = [];
+  if (typeof raw === "string" && raw.length > 0) {
+    const parts = raw.split(";");
+    for (const part of parts) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      if (key !== name) continue;
+      let val = part.slice(idx + 1).trim();
+      if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+        val = val.slice(1, -1);
+      }
+      try {
+        val = decodeURIComponent(val);
+      } catch {
+      }
+      if (val.length > 0) results.push(val);
+    }
+  }
+  const parsed = typeof req.cookies?.[name] === "string" ? req.cookies[name] : "";
+  if (parsed.length > 0 && !results.includes(parsed)) {
+    results.push(parsed);
+  }
+  return results.reverse();
+}
+function setSessionCookie(req, res, token, expires, config, options) {
+  const https = isHttpsRequest(req, config);
+  const sameSite = options?.sameSite ?? (https ? "none" : "lax");
+  if (https) {
+    res.clearCookie(SESSION_COOKIE, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      partitioned: true,
+      ...config.cookieDomain ? { domain: config.cookieDomain } : {},
+      path: "/"
+    });
+  }
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
-    sameSite: https ? "none" : "lax",
+    sameSite,
     secure: https,
-    ...https ? { partitioned: true } : {},
+    ...config.cookieDomain ? { domain: config.cookieDomain } : {},
     expires,
     path: "/"
   });
 }
-function clearSessionCookie(req, res, config2) {
-  const https = isHttpsRequest(req, config2);
-  res.clearCookie(SESSION_COOKIE, {
+function clearSessionCookie(req, res, config) {
+  const https = isHttpsRequest(req, config);
+  const base = {
     httpOnly: true,
-    sameSite: https ? "none" : "lax",
     secure: https,
-    ...https ? { partitioned: true } : {},
+    ...config.cookieDomain ? { domain: config.cookieDomain } : {},
     path: "/"
-  });
+  };
+  res.clearCookie(SESSION_COOKIE, { ...base, sameSite: "lax" });
+  if (https) {
+    res.clearCookie(SESSION_COOKIE, { ...base, sameSite: "none" });
+    res.clearCookie(SESSION_COOKIE, { ...base, sameSite: "none", partitioned: true });
+  }
 }
-function attachSession(auth2) {
+function attachTenant(auth, config) {
   return (req, _res, next) => {
-    const token = req.cookies?.[SESSION_COOKIE];
-    if (typeof token === "string" && token.length > 0) {
-      const resolved = auth2.resolveSession(token);
-      if (resolved) {
-        req.user = resolved.user;
-        req.sessionId = resolved.sessionId;
+    const rawHost = req.get("x-forwarded-host") || req.get("host");
+    const hostSubdomain = extractSubdomainFromHost(rawHost, config.baseDomain);
+    let slug = hostSubdomain;
+    let source = "host";
+    if (!slug) {
+      const headerSlug = req.get("x-tenant-slug")?.trim().toLowerCase();
+      const querySlug = typeof req.query["tenant"] === "string" ? req.query["tenant"].trim().toLowerCase() : "";
+      if (headerSlug && /^[a-z0-9-]{2,40}$/.test(headerSlug)) {
+        slug = headerSlug;
+        source = "header";
+      } else if (querySlug && /^[a-z0-9-]{2,40}$/.test(querySlug)) {
+        slug = querySlug;
+        source = "query";
+      }
+    }
+    if (slug) {
+      const info = auth.findBySubdomain(slug) ?? null;
+      req.tenant = { slug, source, found: Boolean(info), info };
+    } else {
+      req.tenant = null;
+    }
+    next();
+  };
+}
+function extractBearerToken(req) {
+  const header = req.get("authorization");
+  if (!header) return null;
+  const match = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+function attachSession(auth) {
+  return (req, _res, next) => {
+    const cookieTokens = getAllCookieValues(req, SESSION_COOKIE);
+    for (const cookieToken of cookieTokens) {
+      const resolvedFromCookie = auth.resolveSession(cookieToken);
+      if (resolvedFromCookie) {
+        req.user = resolvedFromCookie.user;
+        req.sessionId = resolvedFromCookie.sessionId;
+        next();
+        return;
+      }
+    }
+    const bearerToken = extractBearerToken(req);
+    if (bearerToken) {
+      const resolvedFromBearer = auth.resolveSession(bearerToken);
+      if (resolvedFromBearer) {
+        req.user = resolvedFromBearer.user;
+        req.sessionId = resolvedFromBearer.sessionId;
       }
     }
     next();
@@ -7208,6 +8049,32 @@ function attachSession(auth2) {
 function requireAuth(req, res, next) {
   if (!req.user) {
     res.status(401).json({ error: "Fa\xE7a login para continuar." });
+    return;
+  }
+  if (req.user.status === "suspended") {
+    res.status(403).json({ error: "Esta conta est\xE1 suspensa. Entre em contato com o suporte." });
+    return;
+  }
+  if (req.tenant && req.tenant.slug !== req.user.subdomain) {
+    res.status(403).json({
+      error: `Esta conta pertence ao subdom\xEDnio "${req.user.subdomain}". Acesse o endere\xE7o da sua cl\xEDnica para continuar.`,
+      expectedSubdomain: req.user.subdomain
+    });
+    return;
+  }
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (!req.user) {
+    res.status(401).json({ error: "Fa\xE7a login para acessar o painel administrativo." });
+    return;
+  }
+  if (req.user.status === "suspended") {
+    res.status(403).json({ error: "Esta conta est\xE1 suspensa." });
+    return;
+  }
+  if (!req.user.is_admin || req.user.role !== "owner" && req.user.role !== "admin") {
+    res.status(403).json({ error: "Acesso restrito ao propriet\xE1rio e administradores do SaaS." });
     return;
   }
   next();
@@ -7255,8 +8122,1010 @@ function asyncRoute(fn) {
   };
 }
 
-// server/routes/api.ts
+// server/routes/admin.ts
+var import_express2 = require("express");
+
+// server/routes/googleAuth.ts
 var import_express = require("express");
+
+// server/lib/googleOAuth.ts
+var import_node_crypto2 = __toESM(require("node:crypto"), 1);
+var STATE_TTL_MS = 10 * 60 * 1e3;
+var EXCHANGE_TTL_MS = 60 * 1e3;
+var MAX_PENDING_STATES = 1e3;
+var MAX_EXCHANGE_CODES = 1e3;
+var OAUTH_STATE_COOKIE = "oauth_state_nonce";
+var GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+var GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+var GOOGLE_SCOPE = "openid email profile";
+var globalStore = globalThis;
+var pendingStates = globalStore.__nutriGoogleOAuthStates ??= /* @__PURE__ */ new Map();
+var exchangeCodes = globalStore.__nutriGoogleExchangeCodes ??= /* @__PURE__ */ new Map();
+var completedPopups = globalStore.__nutriGoogleCompletedPopups ??= /* @__PURE__ */ new Map();
+function getAppUrl(override) {
+  const raw = override || process.env["APP_URL"] || "http://localhost:3000";
+  return raw.replace(/\/+$/, "");
+}
+function getGoogleRedirectUri(appUrlOverride) {
+  return `${getAppUrl(appUrlOverride)}/auth/callback`;
+}
+function sha256Hex(value) {
+  return import_node_crypto2.default.createHash("sha256").update(value, "utf8").digest("hex");
+}
+function verifyNonceHash(expectedHash, nonce) {
+  if (!nonce) return false;
+  const expectedBuf = Buffer.from(expectedHash, "utf8");
+  const actualBuf = Buffer.from(sha256Hex(nonce), "utf8");
+  return expectedBuf.length === actualBuf.length && import_node_crypto2.default.timingSafeEqual(expectedBuf, actualBuf);
+}
+function createPkceChallenge(verifier) {
+  return import_node_crypto2.default.createHash("sha256").update(verifier, "ascii").digest("base64url");
+}
+function createGoogleOAuthState(tenantSlug = null, mode = "popup") {
+  const now = Date.now();
+  for (const [key, entry] of pendingStates.entries()) {
+    if (entry.expiresAt <= now) pendingStates.delete(key);
+  }
+  while (pendingStates.size >= MAX_PENDING_STATES) {
+    const oldestKey = pendingStates.keys().next().value;
+    if (!oldestKey) break;
+    pendingStates.delete(oldestKey);
+  }
+  const state = import_node_crypto2.default.randomBytes(32).toString("hex");
+  const nonce = import_node_crypto2.default.randomBytes(32).toString("hex");
+  const codeVerifier = import_node_crypto2.default.randomBytes(32).toString("base64url");
+  const codeChallenge = createPkceChallenge(codeVerifier);
+  pendingStates.set(state, {
+    nonceHash: sha256Hex(nonce),
+    codeVerifier,
+    tenantSlug,
+    mode,
+    expiresAt: now + STATE_TTL_MS
+  });
+  return { state, nonce, codeChallenge };
+}
+function peekGoogleOAuthState(incomingState) {
+  if (!incomingState) return null;
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pendingStates.delete(incomingState);
+    return null;
+  }
+  return { mode: entry.mode, tenantSlug: entry.tenantSlug };
+}
+function hasValidPendingState(incomingState) {
+  return peekGoogleOAuthState(incomingState) !== null;
+}
+function attachPendingCallbackCode(incomingState, code) {
+  if (!incomingState || !code) return false;
+  const entry = pendingStates.get(incomingState);
+  if (!entry || entry.expiresAt <= Date.now()) return false;
+  entry.pendingCode = code;
+  return true;
+}
+function attachPendingCallbackError(incomingState, error) {
+  if (!incomingState || !error) return false;
+  const entry = pendingStates.get(incomingState);
+  if (!entry || entry.expiresAt <= Date.now()) return false;
+  entry.pendingError = error;
+  return true;
+}
+function consumeGoogleOAuthState(incomingState, nonceOrNonces) {
+  const candidates = Array.isArray(nonceOrNonces) ? nonceOrNonces.filter((v) => v.length > 0) : nonceOrNonces ? [nonceOrNonces] : [];
+  if (!incomingState || candidates.length === 0) return null;
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return null;
+  pendingStates.delete(incomingState);
+  if (entry.expiresAt <= Date.now()) return null;
+  const matched = candidates.some((candidate) => verifyNonceHash(entry.nonceHash, candidate));
+  if (!matched) {
+    return null;
+  }
+  return {
+    codeVerifier: entry.codeVerifier,
+    tenantSlug: entry.tenantSlug,
+    mode: entry.mode,
+    nonceHash: entry.nonceHash
+  };
+}
+function createOAuthExchangeCode(userId, sessionToken, mode = "popup") {
+  const now = Date.now();
+  for (const [key, entry] of exchangeCodes.entries()) {
+    if (entry.expiresAt <= now) exchangeCodes.delete(key);
+  }
+  while (exchangeCodes.size >= MAX_EXCHANGE_CODES) {
+    const oldestKey = exchangeCodes.keys().next().value;
+    if (!oldestKey) break;
+    exchangeCodes.delete(oldestKey);
+  }
+  const code = import_node_crypto2.default.randomBytes(32).toString("hex");
+  exchangeCodes.set(code, { userId, sessionToken, mode, expiresAt: now + EXCHANGE_TTL_MS });
+  return code;
+}
+function consumeOAuthExchangeCode(code) {
+  if (!code) return null;
+  const entry = exchangeCodes.get(code);
+  if (!entry) return null;
+  exchangeCodes.delete(code);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry;
+}
+function storeCompletedPopupExchange(state, nonceHash, exchangeCode) {
+  const now = Date.now();
+  for (const [key, entry] of completedPopups.entries()) {
+    if (entry.expiresAt <= now) completedPopups.delete(key);
+  }
+  while (completedPopups.size >= MAX_EXCHANGE_CODES) {
+    const oldestKey = completedPopups.keys().next().value;
+    if (!oldestKey) break;
+    completedPopups.delete(oldestKey);
+  }
+  completedPopups.set(state, { nonceHash, exchangeCode, expiresAt: now + EXCHANGE_TTL_MS });
+}
+function pollGoogleOAuthState(incomingState, handshakeNonce) {
+  if (!incomingState || !handshakeNonce) return { status: "invalid" };
+  const completed = completedPopups.get(incomingState);
+  if (completed) {
+    if (completed.expiresAt <= Date.now()) {
+      completedPopups.delete(incomingState);
+      return { status: "invalid" };
+    }
+    if (!verifyNonceHash(completed.nonceHash, handshakeNonce)) {
+      return { status: "invalid" };
+    }
+    completedPopups.delete(incomingState);
+    return { status: "exchange", exchangeCode: completed.exchangeCode };
+  }
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return { status: "invalid" };
+  if (entry.expiresAt <= Date.now()) {
+    pendingStates.delete(incomingState);
+    return { status: "invalid" };
+  }
+  if (!verifyNonceHash(entry.nonceHash, handshakeNonce)) {
+    return { status: "invalid" };
+  }
+  if (entry.pendingError) {
+    pendingStates.delete(incomingState);
+    return { status: "error", error: entry.pendingError };
+  }
+  if (entry.pendingCode) {
+    pendingStates.delete(incomingState);
+    return {
+      status: "code",
+      code: entry.pendingCode,
+      codeVerifier: entry.codeVerifier,
+      tenantSlug: entry.tenantSlug
+    };
+  }
+  return { status: "pending" };
+}
+function buildGoogleAuthorizeUrl(params) {
+  const qs = new URLSearchParams({
+    client_id: params.clientId,
+    redirect_uri: params.redirectUri,
+    response_type: "code",
+    scope: GOOGLE_SCOPE,
+    state: params.state,
+    code_challenge: params.codeChallenge,
+    code_challenge_method: "S256",
+    prompt: "select_account"
+  });
+  return `${GOOGLE_AUTHORIZE_URL}?${qs.toString()}`;
+}
+function sanitizeRedirectTarget(target, fallback) {
+  if (!target) return fallback;
+  const trimmed = target.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.toString();
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+function renderOAuthCallbackHtml(success, errorMessage, extraPayload, postLoginUrl) {
+  const payload = extraPayload ?? (success ? { type: "OAUTH_AUTH_SUCCESS" } : { type: "OAUTH_AUTH_ERROR", error: errorMessage || "Falha na autentica\xE7\xE3o com o Google." });
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const shouldRedirectOnStandalone = payload.type !== "OAUTH_AUTH_HANDOFF";
+  const successTarget = sanitizeRedirectTarget(postLoginUrl, "/");
+  const fallbackRedirect = payload.type === "OAUTH_AUTH_SUCCESS" ? successTarget : `/entrar?auth_error=${encodeURIComponent(
+    payload.type === "OAUTH_AUTH_ERROR" ? payload.error : "Volte para a aba do NutriV\xEDnculo para concluir o acesso."
+  )}`;
+  const safeRedirect = JSON.stringify(fallbackRedirect).replace(/</g, "\\u003c");
+  const statusText = payload.type === "OAUTH_AUTH_SUCCESS" ? "Autentica\xE7\xE3o conclu\xEDda. Redirecionando\u2026" : payload.type === "OAUTH_AUTH_HANDOFF" ? "Autentica\xE7\xE3o Google recebida! Voc\xEA pode fechar esta aba e voltar para o NutriV\xEDnculo." : "N\xE3o foi poss\xEDvel autenticar com o Google. Redirecionando\u2026";
+  return `<!doctype html>
+<html lang="pt-BR">
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>NutriV\xEDnculo \u2014 Google Auth</title></head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#102324;max-width:460px;margin:40px auto;text-align:center;">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+            setTimeout(function () { window.close(); }, 300);
+            return;
+          } catch (e) {}
+        }
+        ${shouldRedirectOnStandalone ? `window.location.replace(${safeRedirect});` : ""}
+      })();
+    </script>
+    <p style="font-weight:700;font-size:16px;">${statusText}</p>
+    ${payload.type === "OAUTH_AUTH_HANDOFF" ? '<p style="font-size:14px;color:#526668;">Seu acesso est\xE1 sendo conclu\xEDdo automaticamente na aba anterior.</p>' : ""}
+  </body>
+</html>`;
+}
+
+// server/routes/googleAuth.ts
+async function safeParseJson(resp) {
+  try {
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+function getGoogleCredentials(config) {
+  return {
+    clientId: config.googleClientId || process.env["GOOGLE_CLIENT_ID"]?.trim() || void 0,
+    clientSecret: config.googleClientSecret || process.env["GOOGLE_CLIENT_SECRET"]?.trim() || void 0
+  };
+}
+function isGoogleAuthConfigured(config) {
+  const { clientId, clientSecret } = getGoogleCredentials(config);
+  return Boolean(clientId && clientSecret);
+}
+function stateCookieOptions(req, config, sameSiteOverride) {
+  const https = isHttpsRequest(req, config);
+  const sameSite = sameSiteOverride ?? (https ? "none" : "lax");
+  return {
+    httpOnly: true,
+    secure: https,
+    sameSite,
+    path: "/auth/callback"
+  };
+}
+function clearStateCookies(req, res, config) {
+  res.clearCookie(OAUTH_STATE_COOKIE, stateCookieOptions(req, config, "lax"));
+  if (isHttpsRequest(req, config)) {
+    res.clearCookie(OAUTH_STATE_COOKIE, stateCookieOptions(req, config, "none"));
+  }
+}
+async function exchangeGoogleCodeForSession(params) {
+  const { clientId, clientSecret } = getGoogleCredentials(params.config);
+  if (!clientId || !clientSecret) {
+    return { ok: false, status: 500, message: "Credenciais do Google OAuth n\xE3o configuradas no servidor." };
+  }
+  const tokenResp = await params.fetchImpl(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      client_secret: clientSecret,
+      code: params.code,
+      code_verifier: params.codeVerifier,
+      redirect_uri: getGoogleRedirectUri(params.config.appUrl)
+    })
+  });
+  const tokenData = await safeParseJson(tokenResp);
+  if (!tokenResp.ok || !tokenData?.access_token) {
+    console.error("[nutrivinculo-google-oauth] token_exchange_failed:", tokenData?.error || tokenResp.status);
+    return {
+      ok: false,
+      status: 400,
+      message: "N\xE3o foi poss\xEDvel validar o retorno do Google. Tente entrar novamente."
+    };
+  }
+  const userInfoResp = await params.fetchImpl(GOOGLE_USERINFO_URL, {
+    headers: {
+      Authorization: `Bearer ${tokenData.access_token}`,
+      Accept: "application/json"
+    }
+  });
+  const profile = await safeParseJson(userInfoResp);
+  if (!userInfoResp.ok || !profile?.sub || !profile.email || !profile.email_verified) {
+    return {
+      ok: false,
+      status: 400,
+      message: "Sua conta Google precisa ter um e-mail verificado para acessar o NutriV\xEDnculo."
+    };
+  }
+  let user = params.auth.findByGoogleSub(profile.sub);
+  let isNewUser = false;
+  if (!user) {
+    const byEmail = params.auth.findByEmail(profile.email);
+    if (byEmail) {
+      user = params.auth.linkGoogleAccount(byEmail.id, profile.sub, profile.picture ?? null);
+    }
+  }
+  if (user) {
+    if (user.status === "suspended") {
+      return {
+        ok: false,
+        status: 403,
+        message: "Esta conta est\xE1 suspensa. Entre em contato com o suporte do NutriV\xEDnculo."
+      };
+    }
+    if (params.tenantSlug && user.subdomain !== params.tenantSlug) {
+      return {
+        ok: false,
+        status: 403,
+        message: `Esta conta Google pertence ao subdom\xEDnio "${user.subdomain}". Acesse o endere\xE7o da sua cl\xEDnica.`
+      };
+    }
+  } else {
+    if (!params.auth.getPlatformSettings(params.config.allowRegistration).allowRegistration) {
+      return {
+        ok: false,
+        status: 403,
+        message: "O cadastro de novas contas est\xE1 desativado neste servidor."
+      };
+    }
+    if (params.tenantSlug && params.auth.findBySubdomain(params.tenantSlug)) {
+      return {
+        ok: false,
+        status: 403,
+        message: `O subdom\xEDnio "${params.tenantSlug}" j\xE1 pertence a outra cl\xEDnica. Crie sua conta no endere\xE7o principal.`
+      };
+    }
+    user = params.auth.createGoogleUser({
+      googleSub: profile.sub,
+      name: profile.name || profile.email.split("@")[0] || "Profissional",
+      email: profile.email,
+      avatarUrl: profile.picture ?? null,
+      preferredSubdomain: params.tenantSlug
+    });
+    isNewUser = true;
+  }
+  if (!user) {
+    return { ok: false, status: 500, message: "N\xE3o foi poss\xEDvel carregar os dados da conta." };
+  }
+  if (isNewUser) {
+    await params.userDbs.run(user.id, async (db) => {
+      const settings = settingsRepository(db);
+      const current = await settings.all();
+      await settings.set("profile", { ...current.profile, name: user.name });
+      await settings.set("onboarding_done", true);
+    });
+  }
+  const { token, expires } = params.auth.createSession(user.id, params.userAgent);
+  return { ok: true, user, token, expires };
+}
+function createGoogleAuthRouter(auth, userDbs, config, fetchImpl = fetch) {
+  const router = (0, import_express.Router)();
+  router.get("/auth/google", (req, res) => {
+    const { clientId, clientSecret } = getGoogleCredentials(config);
+    const redirectUri = getGoogleRedirectUri(config.appUrl);
+    if (!clientId || !clientSecret) {
+      res.redirect(
+        302,
+        `/entrar?auth_error=${encodeURIComponent("O login com Google ainda n\xE3o foi configurado neste servidor.")}`
+      );
+      return;
+    }
+    const { state, nonce, codeChallenge } = createGoogleOAuthState(req.tenant?.slug ?? null, "redirect");
+    res.cookie(OAUTH_STATE_COOKIE, nonce, {
+      ...stateCookieOptions(req, config, "lax"),
+      maxAge: 10 * 60 * 1e3
+    });
+    const url = buildGoogleAuthorizeUrl({
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge
+    });
+    console.info("[nutrivinculo-google-oauth] start_redirect");
+    res.redirect(302, url);
+  });
+  router.get("/api/auth/google/url", (req, res) => {
+    const { clientId, clientSecret } = getGoogleCredentials(config);
+    const redirectUri = getGoogleRedirectUri(config.appUrl);
+    if (!clientId || !clientSecret) {
+      res.status(503).json({
+        error: "O login com Google ainda n\xE3o foi configurado neste servidor. Defina GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET em Settings > Secrets.",
+        redirectUri
+      });
+      return;
+    }
+    const { state, nonce, codeChallenge } = createGoogleOAuthState(req.tenant?.slug ?? null, "popup");
+    res.cookie(OAUTH_STATE_COOKIE, nonce, {
+      ...stateCookieOptions(req, config),
+      maxAge: 10 * 60 * 1e3
+    });
+    const url = buildGoogleAuthorizeUrl({
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge
+    });
+    res.json({ url, redirectUri, state, handshakeNonce: nonce });
+  });
+  router.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
+    const error = typeof req.query["error"] === "string" ? req.query["error"] : void 0;
+    const code = typeof req.query["code"] === "string" ? req.query["code"] : void 0;
+    const state = typeof req.query["state"] === "string" ? req.query["state"] : void 0;
+    const stateNonces = getAllCookieValues(req, OAUTH_STATE_COOKIE);
+    const pendingInfo = peekGoogleOAuthState(state);
+    const isRedirectFlow = pendingInfo?.mode === "redirect";
+    const appBaseUrl = getAppUrl(config.appUrl);
+    const postLoginUrl = appBaseUrl;
+    clearStateCookies(req, res, config);
+    const respondError = (status, msg) => {
+      if (state && pendingInfo?.mode === "popup") {
+        attachPendingCallbackError(state, msg);
+      }
+      if (isRedirectFlow) {
+        res.redirect(302, `${appBaseUrl}/entrar?auth_error=${encodeURIComponent(msg)}`);
+        return;
+      }
+      res.status(status).type("html").send(renderOAuthCallbackHtml(false, msg));
+    };
+    if (error) {
+      const msg = error === "access_denied" ? "Acesso cancelado na conta Google." : "O Google recusou a autentica\xE7\xE3o. Tente novamente.";
+      console.warn("[nutrivinculo-google-oauth] provider_error:", error);
+      respondError(400, msg);
+      return;
+    }
+    if (!code || !state) {
+      respondError(400, "Par\xE2metros de retorno do Google ausentes. Tente novamente.");
+      return;
+    }
+    if (stateNonces.length === 0 && hasValidPendingState(state)) {
+      if (isRedirectFlow) {
+        console.warn("[nutrivinculo-google-oauth] redirect_missing_state_cookie");
+        respondError(
+          400,
+          "Seu navegador n\xE3o enviou o cookie de verifica\xE7\xE3o do login. Verifique se cookies est\xE3o habilitados para este site e tente novamente."
+        );
+        return;
+      }
+      attachPendingCallbackCode(state, code);
+      console.info("[nutrivinculo-google-oauth] popup_handoff_pending");
+      res.status(200).type("html").send(renderOAuthCallbackHtml(true, void 0, { type: "OAUTH_AUTH_HANDOFF", code, state }));
+      return;
+    }
+    const consumed = consumeGoogleOAuthState(state, stateNonces);
+    if (!consumed) {
+      console.warn("[nutrivinculo-google-oauth] state_validation_failed", {
+        cookieCount: stateNonces.length
+      });
+      respondError(400, "Sess\xE3o de autentica\xE7\xE3o expirada ou inv\xE1lida. Tente entrar novamente.");
+      return;
+    }
+    try {
+      const outcome = await exchangeGoogleCodeForSession({
+        code,
+        codeVerifier: consumed.codeVerifier,
+        tenantSlug: consumed.tenantSlug,
+        userAgent: req.get("user-agent"),
+        auth,
+        userDbs,
+        config,
+        fetchImpl
+      });
+      if (!outcome.ok) {
+        console.warn("[nutrivinculo-google-oauth] exchange_rejected:", outcome.status);
+        respondError(outcome.status, outcome.message);
+        return;
+      }
+      if (consumed.mode === "redirect") {
+        setSessionCookie(req, res, outcome.token, outcome.expires, config, { sameSite: "lax" });
+        const exchangeCode2 = createOAuthExchangeCode(outcome.user.id, outcome.token, "redirect");
+        console.info("[nutrivinculo-google-oauth] login_ok_redirect");
+        res.redirect(302, `${postLoginUrl}/#oauth_exchange=${encodeURIComponent(exchangeCode2)}`);
+        return;
+      }
+      setSessionCookie(req, res, outcome.token, outcome.expires, config, { sameSite: "none" });
+      const exchangeCode = createOAuthExchangeCode(outcome.user.id, outcome.token, "popup");
+      storeCompletedPopupExchange(state, consumed.nonceHash, exchangeCode);
+      console.info("[nutrivinculo-google-oauth] login_ok_popup");
+      res.status(200).type("html").send(renderOAuthCallbackHtml(true, void 0, { type: "OAUTH_AUTH_SUCCESS", exchangeCode }, postLoginUrl));
+    } catch (err) {
+      console.error("[nutrivinculo-google-oauth] callback_error:", err);
+      respondError(500, "Erro ao concluir a autentica\xE7\xE3o com o Google.");
+    }
+  });
+  router.post("/api/auth/google/exchange", requireCsrfHeader, (req, res) => {
+    const exchangeCode = typeof req.body?.exchangeCode === "string" ? req.body.exchangeCode : "";
+    const entry = consumeOAuthExchangeCode(exchangeCode);
+    if (!entry) {
+      res.status(400).json({ error: "C\xF3digo de sess\xE3o expirado. Tente entrar novamente." });
+      return;
+    }
+    const user = auth.getUser(entry.userId);
+    if (!user) {
+      res.status(404).json({ error: "Conta n\xE3o encontrada." });
+      return;
+    }
+    const expires = new Date(Date.now() + config.sessionDays * 864e5);
+    setSessionCookie(req, res, entry.sessionToken, expires, config, {
+      sameSite: entry.mode === "redirect" ? "lax" : "none"
+    });
+    console.info(`[nutrivinculo-google-oauth] login_ok_exchange_${entry.mode}`);
+    res.json({ user, sessionToken: entry.sessionToken });
+  });
+  router.post("/api/auth/google/complete", requireCsrfHeader, async (req, res) => {
+    const code = typeof req.body?.code === "string" ? req.body.code : "";
+    const state = typeof req.body?.state === "string" ? req.body.state : "";
+    const handshakeNonce = typeof req.body?.handshakeNonce === "string" ? req.body.handshakeNonce : "";
+    const consumed = consumeGoogleOAuthState(state, handshakeNonce);
+    if (!code || !consumed) {
+      res.status(400).json({ error: "Sess\xE3o de autentica\xE7\xE3o expirada ou inv\xE1lida. Tente entrar novamente." });
+      return;
+    }
+    try {
+      const outcome = await exchangeGoogleCodeForSession({
+        code,
+        codeVerifier: consumed.codeVerifier,
+        tenantSlug: consumed.tenantSlug,
+        userAgent: req.get("user-agent"),
+        auth,
+        userDbs,
+        config,
+        fetchImpl
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.message });
+        return;
+      }
+      setSessionCookie(req, res, outcome.token, outcome.expires, config, { sameSite: "none" });
+      console.info("[nutrivinculo-google-oauth] login_ok_complete");
+      res.json({ user: outcome.user, sessionToken: outcome.token });
+    } catch (err) {
+      console.error("[nutrivinculo-google-oauth] complete_error:", err);
+      res.status(500).json({ error: "Erro ao concluir a autentica\xE7\xE3o com o Google." });
+    }
+  });
+  router.post("/api/auth/google/poll", requireCsrfHeader, async (req, res) => {
+    const state = typeof req.body?.state === "string" ? req.body.state : "";
+    const handshakeNonce = typeof req.body?.handshakeNonce === "string" ? req.body.handshakeNonce : "";
+    const poll = pollGoogleOAuthState(state, handshakeNonce);
+    if (poll.status === "pending") {
+      res.json({ status: "pending" });
+      return;
+    }
+    if (poll.status === "invalid") {
+      res.status(400).json({ status: "error", error: "Sess\xE3o de autentica\xE7\xE3o expirada. Tente entrar novamente." });
+      return;
+    }
+    if (poll.status === "error") {
+      res.status(400).json({ status: "error", error: poll.error });
+      return;
+    }
+    if (poll.status === "exchange") {
+      const entry = consumeOAuthExchangeCode(poll.exchangeCode);
+      if (!entry) {
+        res.status(400).json({ status: "error", error: "C\xF3digo de sess\xE3o expirado. Tente entrar novamente." });
+        return;
+      }
+      const user = auth.getUser(entry.userId);
+      if (!user) {
+        res.status(404).json({ status: "error", error: "Conta n\xE3o encontrada." });
+        return;
+      }
+      const expires = new Date(Date.now() + config.sessionDays * 864e5);
+      setSessionCookie(req, res, entry.sessionToken, expires, config, { sameSite: "none" });
+      console.info("[nutrivinculo-google-oauth] login_ok_poll_exchange");
+      res.json({ status: "authenticated", user, sessionToken: entry.sessionToken });
+      return;
+    }
+    try {
+      const outcome = await exchangeGoogleCodeForSession({
+        code: poll.code,
+        codeVerifier: poll.codeVerifier,
+        tenantSlug: poll.tenantSlug,
+        userAgent: req.get("user-agent"),
+        auth,
+        userDbs,
+        config,
+        fetchImpl
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ status: "error", error: outcome.message });
+        return;
+      }
+      setSessionCookie(req, res, outcome.token, outcome.expires, config, { sameSite: "none" });
+      console.info("[nutrivinculo-google-oauth] login_ok_poll_code");
+      res.json({ status: "authenticated", user: outcome.user, sessionToken: outcome.token });
+    } catch (err) {
+      console.error("[nutrivinculo-google-oauth] poll_error:", err);
+      res.status(500).json({ status: "error", error: "Erro ao concluir a autentica\xE7\xE3o com o Google." });
+    }
+  });
+  return router;
+}
+
+// server/routes/admin.ts
+var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function createAdminRouter(auth, userDbs, config) {
+  const router = (0, import_express2.Router)();
+  router.use(requireAdmin);
+  router.get(
+    "/overview",
+    asyncRoute(async (_req, res) => {
+      auth.purgeExpired();
+      const users = auth.listUsersForAdmin();
+      const sessions = auth.listAllActiveSessions(200);
+      const inquiries = auth.listClinicInquiries();
+      const settings = auth.getPlatformSettings(config.allowRegistration);
+      const perTenantMetrics = await Promise.all(
+        users.map(async (u) => ({
+          userId: u.id,
+          metrics: await userDbs.getTenantMetrics(u.id)
+        }))
+      );
+      let totalStorageBytes = 0;
+      let totalPatients = 0;
+      let totalConsultations = 0;
+      let totalMealPlans = 0;
+      let totalAppointments = 0;
+      let totalCalculations = 0;
+      for (const item of perTenantMetrics) {
+        totalStorageBytes += item.metrics.dbSizeBytes;
+        totalPatients += item.metrics.patients;
+        totalConsultations += item.metrics.consultations;
+        totalMealPlans += item.metrics.mealPlans;
+        totalAppointments += item.metrics.appointments;
+        totalCalculations += item.metrics.calculations;
+      }
+      const sevenDaysAgo = Date.now() - 7 * 864e5;
+      const newLast7Days = users.filter((u) => new Date(u.created_at).getTime() >= sevenDaysAgo).length;
+      const byPlan = { autonomo: 0, clinica: 0, enterprise: 0 };
+      let activeTenants = 0;
+      let suspendedTenants = 0;
+      let googleUsers = 0;
+      let localUsers = 0;
+      for (const u of users) {
+        byPlan[u.plan_tier] = (byPlan[u.plan_tier] ?? 0) + 1;
+        if (u.status === "suspended") suspendedTenants += 1;
+        else activeTenants += 1;
+        if (u.auth_provider === "google") googleUsers += 1;
+        else localUsers += 1;
+      }
+      const openInquiries = inquiries.filter((i) => i.status === "novo" || i.status === "em_contato").length;
+      res.json({
+        ownerEmail: config.ownerEmail,
+        kpis: {
+          totalTenants: users.length,
+          activeTenants,
+          suspendedTenants,
+          newLast7Days,
+          activeSessions: sessions.length,
+          openInquiries,
+          totalInquiries: inquiries.length,
+          totalStorageBytes,
+          totalPatients,
+          totalConsultations,
+          totalMealPlans,
+          totalAppointments,
+          totalCalculations
+        },
+        breakdown: {
+          byPlan,
+          byProvider: { google: googleUsers, local: localUsers }
+        },
+        system: {
+          appUrl: config.appUrl,
+          baseDomain: config.baseDomain ?? null,
+          googleAuthEnabled: isGoogleAuthConfigured(config),
+          allowRegistration: settings.allowRegistration,
+          defaultPlan: settings.defaultPlan,
+          maintenanceNotice: settings.maintenanceNotice,
+          nodeVersion: process.version,
+          uptimeSeconds: Math.round(process.uptime())
+        },
+        recentTenants: users.slice(0, 6).map((u) => {
+          const m = perTenantMetrics.find((x) => x.userId === u.id)?.metrics;
+          return {
+            ...u,
+            tenantUrl: buildTenantUrl(u.subdomain, config.baseDomain, config.appUrl),
+            metrics: m ?? {
+              dbSizeBytes: 0,
+              patients: 0,
+              consultations: 0,
+              mealPlans: 0,
+              appointments: 0,
+              calculations: 0
+            }
+          };
+        })
+      });
+    })
+  );
+  router.get(
+    "/tenants",
+    asyncRoute(async (req, res) => {
+      const search = typeof req.query["search"] === "string" ? req.query["search"].trim().toLowerCase() : "";
+      const statusFilter = typeof req.query["status"] === "string" ? req.query["status"].trim().toLowerCase() : "";
+      const planFilter = typeof req.query["plan"] === "string" ? req.query["plan"].trim().toLowerCase() : "";
+      const all = auth.listUsersForAdmin();
+      const filtered = all.filter((u) => {
+        if (statusFilter && statusFilter !== "all" && u.status !== statusFilter) return false;
+        if (planFilter && planFilter !== "all" && u.plan_tier !== planFilter) return false;
+        if (search) {
+          const hay = `${u.name} ${u.email} ${u.subdomain} ${u.clinic_name ?? ""}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+      const tenants = await Promise.all(
+        filtered.map(async (u) => ({
+          ...u,
+          tenantUrl: buildTenantUrl(u.subdomain, config.baseDomain, config.appUrl),
+          metrics: await userDbs.getTenantMetrics(u.id)
+        }))
+      );
+      res.json({ tenants, total: all.length });
+    })
+  );
+  router.post(
+    "/tenants",
+    asyncRoute(async (req, res) => {
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      const clinicName = typeof req.body?.clinicName === "string" ? req.body.clinicName.trim() : "";
+      const rawSubdomain = typeof req.body?.subdomain === "string" ? req.body.subdomain.trim().toLowerCase() : "";
+      const rawPlan = req.body?.planTier;
+      if (name.length < 2) throw new HttpError(400, "Informe o nome do profissional (m\xEDnimo 2 caracteres).");
+      if (!EMAIL_RE.test(email)) throw new HttpError(400, "Informe um e-mail v\xE1lido.");
+      if (password.length < MIN_PASSWORD) {
+        throw new HttpError(400, `A senha inicial precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
+      }
+      if (auth.findByEmail(email)) {
+        throw new HttpError(409, "J\xE1 existe um consult\xF3rio cadastrado com este e-mail.");
+      }
+      let subdomain;
+      if (rawSubdomain) {
+        const check = validateSubdomain(rawSubdomain);
+        if (!check.ok) throw new HttpError(400, check.error);
+        if (!auth.isSubdomainAvailable(check.slug)) {
+          throw new HttpError(409, "Este subdom\xEDnio j\xE1 est\xE1 em uso.");
+        }
+        subdomain = check.slug;
+      }
+      const planTier = isValidPlanTier(rawPlan) ? rawPlan : "autonomo";
+      const user = await auth.createUser(name, email, password, {
+        subdomain,
+        clinicName: clinicName || null,
+        planTier
+      });
+      await userDbs.run(user.id, async (db) => {
+        const settings = settingsRepository(db);
+        const current = await settings.all();
+        await settings.set("profile", { ...current.profile, name: user.name });
+        await settings.set("onboarding_done", true);
+      });
+      auth.recordAuditLog({
+        actorUserId: req.user.id,
+        actorEmail: req.user.email,
+        action: "tenant_created",
+        targetUserId: user.id,
+        targetEmail: user.email,
+        summary: `Provisionou consult\xF3rio ${user.subdomain} (${planTier}) para ${user.email}`
+      });
+      res.status(201).json({
+        tenant: {
+          ...user,
+          admin_notes: null,
+          active_sessions: 0,
+          last_seen_at: null,
+          tenantUrl: buildTenantUrl(user.subdomain, config.baseDomain, config.appUrl),
+          metrics: await userDbs.getTenantMetrics(user.id)
+        }
+      });
+    })
+  );
+  router.patch(
+    "/tenants/:id",
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const target = auth.getUser(targetId);
+      if (!target) throw new HttpError(404, "Consult\xF3rio n\xE3o encontrado.");
+      let nextRole;
+      if (req.body?.role !== void 0) {
+        if (!isValidUserRole(req.body.role)) throw new HttpError(400, "Papel administrativo inv\xE1lido.");
+        nextRole = req.body.role;
+      }
+      let nextStatus;
+      if (req.body?.status !== void 0) {
+        if (!isValidAccountStatus(req.body.status)) throw new HttpError(400, "Status de conta inv\xE1lido.");
+        nextStatus = req.body.status;
+      }
+      let nextPlan;
+      if (req.body?.plan_tier !== void 0) {
+        if (!isValidPlanTier(req.body.plan_tier)) throw new HttpError(400, "Plano inv\xE1lido.");
+        nextPlan = req.body.plan_tier;
+      }
+      const clinicName = req.body?.clinic_name !== void 0 ? typeof req.body.clinic_name === "string" ? req.body.clinic_name : null : void 0;
+      const adminNotes = req.body?.admin_notes !== void 0 ? typeof req.body.admin_notes === "string" ? req.body.admin_notes : null : void 0;
+      const guard = validateAdminUserMutation({
+        actor: req.user,
+        target,
+        ownerEmail: config.ownerEmail,
+        nextRole,
+        nextStatus
+      });
+      if (!guard.ok) throw new HttpError(403, guard.error);
+      const updated = auth.updateUserAdmin(targetId, {
+        role: nextRole,
+        status: nextStatus,
+        plan_tier: nextPlan,
+        clinic_name: clinicName,
+        admin_notes: adminNotes
+      });
+      if (!updated) throw new HttpError(404, "Consult\xF3rio n\xE3o encontrado.");
+      const changes = [];
+      if (nextPlan && nextPlan !== target.plan_tier) changes.push(`plano ${target.plan_tier} \u2192 ${nextPlan}`);
+      if (nextStatus && nextStatus !== target.status) changes.push(`status ${target.status} \u2192 ${nextStatus}`);
+      if (nextRole && nextRole !== target.role) changes.push(`papel ${target.role} \u2192 ${nextRole}`);
+      if (clinicName !== void 0 && clinicName !== target.clinic_name) changes.push("nome da cl\xEDnica atualizado");
+      if (adminNotes !== void 0) changes.push("observa\xE7\xF5es internas atualizadas");
+      auth.recordAuditLog({
+        actorUserId: req.user.id,
+        actorEmail: req.user.email,
+        action: "tenant_updated",
+        targetUserId: target.id,
+        targetEmail: target.email,
+        summary: changes.length > 0 ? `Atualizou ${target.email}: ${changes.join(", ")}` : `Salvou dados de ${target.email}`
+      });
+      res.json({
+        tenant: {
+          ...updated,
+          tenantUrl: buildTenantUrl(updated.subdomain, config.baseDomain, config.appUrl),
+          metrics: await userDbs.getTenantMetrics(updated.id)
+        }
+      });
+    })
+  );
+  router.post(
+    "/tenants/:id/revoke-sessions",
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const target = auth.getUser(targetId);
+      if (!target) throw new HttpError(404, "Consult\xF3rio n\xE3o encontrado.");
+      const revoked = auth.revokeAllUserSessions(targetId);
+      auth.recordAuditLog({
+        actorUserId: req.user.id,
+        actorEmail: req.user.email,
+        action: "sessions_revoked",
+        targetUserId: target.id,
+        targetEmail: target.email,
+        summary: `Encerrou ${revoked} sess\xE3o(\xF5es) ativa(s) de ${target.email}`
+      });
+      res.json({ ok: true, revoked });
+    })
+  );
+  router.delete(
+    "/tenants/:id",
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const target = auth.getUser(targetId);
+      if (!target) throw new HttpError(404, "Consult\xF3rio n\xE3o encontrado.");
+      const guard = validateAdminUserMutation({
+        actor: req.user,
+        target,
+        ownerEmail: config.ownerEmail,
+        deleteAccount: true
+      });
+      if (!guard.ok) throw new HttpError(403, guard.error);
+      auth.deleteUser(targetId);
+      await userDbs.destroy(targetId);
+      auth.recordAuditLog({
+        actorUserId: req.user.id,
+        actorEmail: req.user.email,
+        action: "tenant_deleted",
+        targetUserId: target.id,
+        targetEmail: target.email,
+        summary: `Excluiu permanentemente o consult\xF3rio ${target.subdomain} (${target.email}) e seu SQLite`
+      });
+      res.json({ ok: true });
+    })
+  );
+  router.get("/sessions", (_req, res) => {
+    auth.purgeExpired();
+    res.json({ sessions: auth.listAllActiveSessions(150) });
+  });
+  router.delete("/sessions/:id", (req, res) => {
+    const sessionId = String(req.params.id);
+    const existing = auth.getSessionById(sessionId);
+    if (!existing) {
+      res.status(404).json({ error: "Sess\xE3o n\xE3o encontrada." });
+      return;
+    }
+    const targetUser = auth.getUser(existing.user_id);
+    auth.deleteSession(sessionId);
+    auth.recordAuditLog({
+      actorUserId: req.user.id,
+      actorEmail: req.user.email,
+      action: "session_revoked",
+      targetUserId: existing.user_id,
+      targetEmail: targetUser?.email ?? null,
+      summary: `Revogou sess\xE3o ${sessionId.slice(0, 8)} de ${targetUser?.email ?? existing.user_id}`
+    });
+    res.json({ ok: true });
+  });
+  router.get("/inquiries", (_req, res) => {
+    res.json({ inquiries: auth.listClinicInquiries() });
+  });
+  router.patch("/inquiries/:id", (req, res) => {
+    const id = String(req.params.id);
+    const rawStatus = req.body?.status;
+    if (rawStatus !== void 0 && !isValidInquiryStatus(rawStatus)) {
+      res.status(400).json({ error: "Status de lead inv\xE1lido." });
+      return;
+    }
+    const notes = req.body?.notes !== void 0 ? typeof req.body.notes === "string" ? req.body.notes : null : void 0;
+    const updated = auth.updateClinicInquiry(id, {
+      status: rawStatus,
+      notes
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Solicita\xE7\xE3o comercial n\xE3o encontrada." });
+      return;
+    }
+    auth.recordAuditLog({
+      actorUserId: req.user.id,
+      actorEmail: req.user.email,
+      action: "inquiry_updated",
+      targetEmail: updated.contact_email,
+      summary: `Atualizou lead "${updated.clinic_name}" para ${updated.status}`
+    });
+    res.json({ inquiry: updated });
+  });
+  router.get("/settings", (_req, res) => {
+    res.json({
+      settings: auth.getPlatformSettings(config.allowRegistration),
+      ownerEmail: config.ownerEmail
+    });
+  });
+  router.patch("/settings", (req, res) => {
+    const patch = {};
+    if (req.body?.allowRegistration !== void 0) {
+      if (typeof req.body.allowRegistration !== "boolean") {
+        res.status(400).json({ error: "Valor inv\xE1lido para permiss\xE3o de cadastros." });
+        return;
+      }
+      patch.allowRegistration = req.body.allowRegistration;
+    }
+    if (req.body?.defaultPlan !== void 0) {
+      if (!isValidPlanTier(req.body.defaultPlan)) {
+        res.status(400).json({ error: "Plano padr\xE3o inv\xE1lido." });
+        return;
+      }
+      patch.defaultPlan = req.body.defaultPlan;
+    }
+    if (req.body?.maintenanceNotice !== void 0) {
+      if (typeof req.body.maintenanceNotice !== "string") {
+        res.status(400).json({ error: "Aviso de manuten\xE7\xE3o inv\xE1lido." });
+        return;
+      }
+      patch.maintenanceNotice = req.body.maintenanceNotice;
+    }
+    const updated = auth.updatePlatformSettings(patch, config.allowRegistration);
+    auth.recordAuditLog({
+      actorUserId: req.user.id,
+      actorEmail: req.user.email,
+      action: "platform_settings_updated",
+      summary: `Configura\xE7\xF5es globais atualizadas (cadastros: ${updated.allowRegistration ? "abertos" : "fechados"}, plano padr\xE3o: ${updated.defaultPlan})`
+    });
+    res.json({ settings: updated });
+  });
+  router.get("/audit", (_req, res) => {
+    res.json({ logs: auth.listAuditLogs(120) });
+  });
+  return router;
+}
+
+// server/routes/api.ts
+var import_express3 = require("express");
 var VALID_SEX = /* @__PURE__ */ new Set(["male", "female"]);
 var VALID_CONSULTATION_KINDS = /* @__PURE__ */ new Set(["consulta", "retorno", "avaliacao"]);
 var VALID_APPOINTMENT_STATUS = /* @__PURE__ */ new Set(["agendado", "realizado", "cancelado", "faltou"]);
@@ -7284,8 +9153,8 @@ function optNum(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
-function createApiRouter(auth2, userDbs) {
-  const router = (0, import_express.Router)();
+function createApiRouter(auth, userDbs) {
+  const router = (0, import_express3.Router)();
   router.use(requireAuth);
   router.get(
     "/dashboard",
@@ -7987,7 +9856,7 @@ function createApiRouter(auth2, userDbs) {
           await repo.set(key, value);
           if (key === "profile" && value && typeof value === "object" && "name" in value) {
             const name = str(value.name);
-            if (name.length >= 2) auth2.updateName(req.user.id, name);
+            if (name.length >= 2) auth.updateName(req.user.id, name);
           }
         }
         return repo.all();
@@ -8038,45 +9907,114 @@ function createApiRouter(auth2, userDbs) {
 }
 
 // server/routes/auth.ts
-var import_express2 = require("express");
-var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-function createAuthRouter(auth2, userDbs, config2) {
-  const router = (0, import_express2.Router)();
+var import_express4 = require("express");
+var EMAIL_RE2 = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function createAuthRouter(auth, userDbs, config) {
+  const router = (0, import_express4.Router)();
   const authLimiter = rateLimit(20, 15 * 6e4);
   router.get("/me", (req, res) => {
+    const activeTenant = req.tenant;
+    const tenantMismatch = Boolean(req.user && activeTenant && activeTenant.slug !== req.user.subdomain);
+    const platformSettings = auth.getPlatformSettings(config.allowRegistration);
     res.json({
       user: req.user ?? null,
-      allowRegistration: config2.allowRegistration
+      allowRegistration: platformSettings.allowRegistration,
+      maintenanceNotice: platformSettings.maintenanceNotice,
+      googleAuthEnabled: isGoogleAuthConfigured(config),
+      googleCallbackUrl: getGoogleRedirectUri(config.appUrl),
+      baseDomain: config.baseDomain ?? null,
+      tenant: activeTenant ? {
+        slug: activeTenant.slug,
+        source: activeTenant.source,
+        found: activeTenant.found,
+        clinic_name: activeTenant.info?.clinic_name ?? null,
+        owner_name: activeTenant.info?.owner_name ?? null
+      } : null,
+      tenantMismatch,
+      userTenantUrl: req.user ? buildTenantUrl(req.user.subdomain, config.baseDomain, config.appUrl) : null
+    });
+  });
+  router.post(
+    "/clinic-inquiry",
+    authLimiter,
+    asyncRoute(async (req, res) => {
+      const contactName = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      const contactEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      const clinicName = typeof req.body?.clinicName === "string" ? req.body.clinicName.trim() : "";
+      const teamSize = typeof req.body?.teamSize === "string" ? req.body.teamSize.trim() : "2-5";
+      if (contactName.length < 2) throw new HttpError(400, "Informe seu nome para retornarmos o contato.");
+      if (!EMAIL_RE2.test(contactEmail)) throw new HttpError(400, "Informe um e-mail profissional v\xE1lido.");
+      if (clinicName.length < 2) throw new HttpError(400, "Informe o nome da sua cl\xEDnica ou equipe.");
+      const inquiry = auth.createClinicInquiry({
+        contactName,
+        contactEmail,
+        clinicName,
+        teamSize
+      });
+      res.status(201).json({ ok: true, id: inquiry.id });
+    })
+  );
+  router.get("/subdomain-check", (req, res) => {
+    const raw = typeof req.query["slug"] === "string" ? req.query["slug"] : "";
+    const validation = validateSubdomain(raw);
+    if (!validation.ok) {
+      res.json({ available: false, slug: raw.trim().toLowerCase(), error: validation.error });
+      return;
+    }
+    const available = auth.isSubdomainAvailable(validation.slug, req.user?.id);
+    res.json({
+      available,
+      slug: validation.slug,
+      error: available ? null : "Este subdom\xEDnio j\xE1 est\xE1 em uso.",
+      previewUrl: buildTenantUrl(validation.slug, config.baseDomain, config.appUrl)
     });
   });
   router.post(
     "/register",
     authLimiter,
     asyncRoute(async (req, res) => {
-      if (!config2.allowRegistration) {
+      if (!auth.getPlatformSettings(config.allowRegistration).allowRegistration) {
         throw new HttpError(403, "O cadastro de novas contas est\xE1 desativado neste servidor.");
       }
       const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
       const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
       const password = typeof req.body?.password === "string" ? req.body.password : "";
+      const clinicName = typeof req.body?.clinicName === "string" ? req.body.clinicName.trim() : "";
+      const rawSubdomain = typeof req.body?.subdomain === "string" ? req.body.subdomain.trim().toLowerCase() : "";
       if (name.length < 2) throw new HttpError(400, "Informe seu nome (m\xEDnimo 2 caracteres).");
-      if (!EMAIL_RE.test(email)) throw new HttpError(400, "Informe um e-mail v\xE1lido.");
+      if (!EMAIL_RE2.test(email)) throw new HttpError(400, "Informe um e-mail v\xE1lido.");
       if (password.length < MIN_PASSWORD) {
         throw new HttpError(400, `A senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
       }
-      if (auth2.findByEmail(email)) {
+      if (auth.findByEmail(email)) {
         throw new HttpError(409, "J\xE1 existe uma conta cadastrada com este e-mail.");
       }
-      const user = await auth2.createUser(name, email, password);
+      let subdomain;
+      if (rawSubdomain) {
+        const check = validateSubdomain(rawSubdomain);
+        if (!check.ok) throw new HttpError(400, check.error);
+        if (!auth.isSubdomainAvailable(check.slug)) {
+          throw new HttpError(409, "Este subdom\xEDnio j\xE1 est\xE1 em uso. Escolha outro endere\xE7o.");
+        }
+        subdomain = check.slug;
+      }
+      const user = await auth.createUser(name, email, password, {
+        subdomain,
+        clinicName: clinicName || null
+      });
       await userDbs.run(user.id, async (db) => {
         const settings = settingsRepository(db);
         const current = await settings.all();
         await settings.set("profile", { ...current.profile, name: user.name });
         await settings.set("onboarding_done", true);
       });
-      const { token, expires } = auth2.createSession(user.id, req.get("user-agent"));
-      setSessionCookie(req, res, token, expires, config2);
-      res.status(201).json({ user });
+      const { token, expires } = auth.createSession(user.id, req.get("user-agent"));
+      setSessionCookie(req, res, token, expires, config);
+      res.status(201).json({
+        user,
+        tenantUrl: buildTenantUrl(user.subdomain, config.baseDomain, config.appUrl),
+        sessionToken: token
+      });
     })
   );
   router.post(
@@ -8088,39 +10026,85 @@ function createAuthRouter(auth2, userDbs, config2) {
       if (!email || !password) {
         throw new HttpError(400, "Informe e-mail e senha.");
       }
-      const existing = auth2.findByEmail(email);
-      const ok = existing ? await auth2.checkPassword(existing.id, password) : false;
+      const existing = auth.findByEmail(email);
+      if (existing && !existing.has_password) {
+        throw new HttpError(401, 'Esta conta foi criada com o Google. Use o bot\xE3o "Continuar com Google".');
+      }
+      const ok = existing ? await auth.checkPassword(existing.id, password) : false;
       if (!existing || !ok) {
         throw new HttpError(401, "E-mail ou senha incorretos.");
       }
-      const { token, expires } = auth2.createSession(existing.id, req.get("user-agent"));
-      setSessionCookie(req, res, token, expires, config2);
+      if (existing.status === "suspended") {
+        throw new HttpError(403, "Esta conta est\xE1 suspensa. Entre em contato com o suporte do NutriV\xEDnculo.");
+      }
+      if (req.tenant && req.tenant.slug !== existing.subdomain) {
+        throw new HttpError(
+          403,
+          `Esta conta pertence ao subdom\xEDnio "${existing.subdomain}". Acesse o endere\xE7o da sua cl\xEDnica para entrar.`
+        );
+      }
+      const { token, expires } = auth.createSession(existing.id, req.get("user-agent"));
+      setSessionCookie(req, res, token, expires, config);
       res.json({
-        user: { id: existing.id, name: existing.name, email: existing.email, created_at: existing.created_at }
+        user: {
+          id: existing.id,
+          name: existing.name,
+          email: existing.email,
+          subdomain: existing.subdomain,
+          clinic_name: existing.clinic_name,
+          avatar_url: existing.avatar_url,
+          auth_provider: existing.auth_provider,
+          has_password: existing.has_password,
+          role: existing.role,
+          status: existing.status,
+          plan_tier: existing.plan_tier,
+          is_admin: existing.is_admin,
+          created_at: existing.created_at
+        },
+        sessionToken: token
+      });
+    })
+  );
+  router.patch(
+    "/tenant",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const rawSubdomain = typeof req.body?.subdomain === "string" ? req.body.subdomain.trim().toLowerCase() : "";
+      const clinicName = typeof req.body?.clinicName === "string" ? req.body.clinicName.trim() : null;
+      const check = validateSubdomain(rawSubdomain);
+      if (!check.ok) throw new HttpError(400, check.error);
+      if (!auth.isSubdomainAvailable(check.slug, req.user.id)) {
+        throw new HttpError(409, "Este subdom\xEDnio j\xE1 est\xE1 em uso por outra cl\xEDnica.");
+      }
+      const updated = auth.updateTenant(req.user.id, check.slug, clinicName);
+      if (!updated) throw new HttpError(404, "Conta n\xE3o encontrada.");
+      res.json({
+        user: updated,
+        tenantUrl: buildTenantUrl(updated.subdomain, config.baseDomain, config.appUrl)
       });
     })
   );
   router.post("/logout", (req, res) => {
-    if (req.sessionId) auth2.deleteSession(req.sessionId);
-    clearSessionCookie(req, res, config2);
+    if (req.sessionId) auth.deleteSession(req.sessionId);
+    clearSessionCookie(req, res, config);
     res.json({ ok: true });
   });
   router.get("/sessions", requireAuth, (req, res) => {
-    res.json({ sessions: auth2.listSessions(req.user.id, req.sessionId) });
+    res.json({ sessions: auth.listSessions(req.user.id, req.sessionId) });
   });
   router.delete("/sessions/:id", requireAuth, (req, res) => {
     const id = String(req.params.id);
-    const sessions = auth2.listSessions(req.user.id, req.sessionId);
+    const sessions = auth.listSessions(req.user.id, req.sessionId);
     if (!sessions.some((s) => s.id === id)) {
       res.status(404).json({ error: "Sess\xE3o n\xE3o encontrada." });
       return;
     }
-    auth2.deleteSession(id);
-    if (id === req.sessionId) clearSessionCookie(req, res, config2);
+    auth.deleteSession(id);
+    if (id === req.sessionId) clearSessionCookie(req, res, config);
     res.json({ ok: true });
   });
   router.post("/sessions/revoke-others", requireAuth, (req, res) => {
-    auth2.deleteOtherSessions(req.user.id, req.sessionId);
+    auth.deleteOtherSessions(req.user.id, req.sessionId);
     res.json({ ok: true });
   });
   router.post(
@@ -8129,14 +10113,15 @@ function createAuthRouter(auth2, userDbs, config2) {
     asyncRoute(async (req, res) => {
       const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
       const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
-      if (!await auth2.checkPassword(req.user.id, currentPassword)) {
+      const hasPass = auth.hasPassword(req.user.id);
+      if (hasPass && !await auth.checkPassword(req.user.id, currentPassword)) {
         throw new HttpError(401, "Senha atual incorreta.");
       }
       if (newPassword.length < MIN_PASSWORD) {
         throw new HttpError(400, `A nova senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`);
       }
-      await auth2.setPassword(req.user.id, newPassword);
-      auth2.deleteOtherSessions(req.user.id, req.sessionId);
+      await auth.setPassword(req.user.id, newPassword);
+      auth.deleteOtherSessions(req.user.id, req.sessionId);
       res.json({ ok: true });
     })
   );
@@ -8145,13 +10130,19 @@ function createAuthRouter(auth2, userDbs, config2) {
     requireAuth,
     asyncRoute(async (req, res) => {
       const password = typeof req.body?.password === "string" ? req.body.password : "";
-      if (!await auth2.checkPassword(req.user.id, password)) {
-        throw new HttpError(401, "Senha incorreta.");
+      const confirmEmail = typeof req.body?.confirmEmail === "string" ? req.body.confirmEmail.trim().toLowerCase() : "";
+      const hasPass = auth.hasPassword(req.user.id);
+      if (hasPass) {
+        if (!await auth.checkPassword(req.user.id, password)) {
+          throw new HttpError(401, "Senha incorreta.");
+        }
+      } else if (confirmEmail !== req.user.email.toLowerCase()) {
+        throw new HttpError(401, "Digite seu e-mail completo para confirmar a exclus\xE3o da conta.");
       }
       const userId = req.user.id;
-      auth2.deleteUser(userId);
+      auth.deleteUser(userId);
       await userDbs.destroy(userId);
-      clearSessionCookie(req, res, config2);
+      clearSessionCookie(req, res, config);
       res.json({ ok: true });
     })
   );
@@ -8159,33 +10150,124 @@ function createAuthRouter(auth2, userDbs, config2) {
 }
 
 // server/app.ts
-function createApp(config2) {
-  const auth2 = new AuthStore(config2.dataDir, config2.sessionDays);
-  const userDbs = new UserDatabases(import_node_path3.default.join(config2.dataDir, "usuarios"));
-  const app2 = (0, import_express3.default)();
-  app2.disable("x-powered-by");
-  if (config2.trustProxy) app2.set("trust proxy", 1);
-  app2.use((_req, res, next) => {
+function normalizeOrigin(raw) {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+function isOriginAllowed(originHeader, config) {
+  const normalized = normalizeOrigin(originHeader);
+  if (!normalized) return null;
+  const allowlist = /* @__PURE__ */ new Set();
+  const appOrigin = normalizeOrigin(config.appUrl);
+  if (appOrigin) allowlist.add(appOrigin);
+  for (const item of config.allowedOrigins ?? []) {
+    const clean = normalizeOrigin(item);
+    if (clean) allowlist.add(clean);
+  }
+  if (allowlist.has(normalized)) return normalized;
+  if (config.baseDomain) {
+    try {
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === "https:" && (host === config.baseDomain || host.endsWith(`.${config.baseDomain}`))) {
+        return normalized;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+function isSameHostOrigin(originHeader, req) {
+  const normalized = normalizeOrigin(originHeader);
+  if (!normalized) return false;
+  const rawHost = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0]?.trim().toLowerCase();
+  if (!rawHost) return false;
+  try {
+    const parsed = new URL(normalized);
+    return parsed.host.toLowerCase() === rawHost;
+  } catch {
+    return false;
+  }
+}
+function createApp(config, options = {}) {
+  const auth = new AuthStore(config.dataDir, config.sessionDays, config.ownerEmail);
+  const userDbs = new UserDatabases(import_node_path4.default.join(config.dataDir, "usuarios"));
+  const app = (0, import_express5.default)();
+  app.disable("x-powered-by");
+  if (config.trustProxy) app.set("trust proxy", 1);
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "same-origin");
+    const originHeader = req.get("origin");
+    if (originHeader) {
+      res.setHeader("Vary", "Origin");
+      const allowed = isOriginAllowed(originHeader, config);
+      const sameHost = isSameHostOrigin(originHeader, req);
+      if (allowed) {
+        res.setHeader("Access-Control-Allow-Origin", allowed);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Tenant-Slug");
+        if (req.method === "OPTIONS") {
+          res.status(204).end();
+          return;
+        }
+      } else if (req.method === "OPTIONS") {
+        res.status(403).end();
+        return;
+      } else if (!sameHost && !["GET", "HEAD"].includes(req.method)) {
+        res.status(403).json({ error: "Origem n\xE3o autorizada para esta opera\xE7\xE3o." });
+        return;
+      }
+    }
     next();
   });
-  app2.use(import_express3.default.json({ limit: "50mb" }));
-  app2.use((0, import_cookie_parser.default)());
-  app2.use(attachSession(auth2));
-  app2.get("/api/health", (_req, res) => {
+  app.use(import_express5.default.json({ limit: "50mb" }));
+  app.use((0, import_cookie_parser.default)());
+  app.use(attachTenant(auth, config));
+  app.use(attachSession(auth));
+  app.use(["/api", "/auth"], (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    next();
+  });
+  app.get("/api/health", (_req, res) => {
     res.json({ ok: true, version: "1.0.0" });
   });
-  app2.use("/api", requireCsrfHeader);
-  app2.use("/api/auth", createAuthRouter(auth2, userDbs, config2));
-  app2.use("/api", createApiRouter(auth2, userDbs));
-  if (import_node_fs3.default.existsSync(import_node_path3.default.join(config2.clientDist, "index.html"))) {
-    app2.use(import_express3.default.static(config2.clientDist, { maxAge: "7d", index: false }));
-    app2.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
-      res.sendFile(import_node_path3.default.join(config2.clientDist, "index.html"));
+  app.use(createGoogleAuthRouter(auth, userDbs, config, options.fetchImpl));
+  app.use("/api", requireCsrfHeader);
+  app.use("/api/auth", createAuthRouter(auth, userDbs, config));
+  app.use("/api/admin", createAdminRouter(auth, userDbs, config));
+  app.use("/api", createApiRouter(auth, userDbs));
+  if (import_node_fs4.default.existsSync(import_node_path4.default.join(config.clientDist, "index.html"))) {
+    app.use(
+      import_express5.default.static(config.clientDist, {
+        maxAge: "7d",
+        index: false,
+        setHeaders(res, filePath) {
+          const base = import_node_path4.default.basename(filePath);
+          if (base === "manifest.webmanifest") {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          } else if (base === "sw.js" || base === "registerSW.js" || base.startsWith("workbox-")) {
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+            res.setHeader("Service-Worker-Allowed", "/");
+          }
+        }
+      })
+    );
+    app.get(/^(?!\/(?:api|auth)(?:\/|$)).*/, (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.sendFile(import_node_path4.default.join(config.clientDist, "index.html"));
     });
   }
-  app2.use((err, _req, res, _next) => {
+  app.use((err, _req, res, _next) => {
     if (err instanceof HttpError) {
       res.status(err.status).json({ error: err.message });
       return;
@@ -8194,61 +10276,126 @@ function createApp(config2) {
       res.status(413).json({ error: "Arquivo ou requisi\xE7\xE3o grande demais." });
       return;
     }
-    console.error("[opennutri-web]", err);
+    console.error("[nutrivinculo-web]", err);
     res.status(500).json({ error: "Erro interno no servidor." });
   });
   return {
-    app: app2,
-    auth: auth2,
+    app,
+    auth,
     userDbs,
     close() {
       userDbs.closeAll();
-      auth2.close();
+      auth.close();
     }
   };
 }
 
 // server/config.ts
-var import_node_fs4 = __toESM(require("node:fs"), 1);
-var import_node_path4 = __toESM(require("node:path"), 1);
-var WEB_ROOT = import_node_fs4.default.existsSync(import_node_path4.default.resolve(process.cwd(), "server", "app.ts")) || import_node_fs4.default.existsSync(import_node_path4.default.resolve(process.cwd(), "dist-server")) ? process.cwd() : import_node_path4.default.resolve(__dirname, "..");
+var import_node_fs5 = __toESM(require("node:fs"), 1);
+var import_node_path5 = __toESM(require("node:path"), 1);
+var WEB_ROOT = import_node_fs5.default.existsSync(import_node_path5.default.resolve(process.cwd(), "server", "app.ts")) || import_node_fs5.default.existsSync(import_node_path5.default.resolve(process.cwd(), "dist-server")) ? process.cwd() : import_node_path5.default.resolve(__dirname, "..");
 function bool(value, fallback) {
   if (value === void 0 || value === "") return fallback;
   return ["1", "true", "yes", "sim"].includes(value.toLowerCase());
 }
+function cleanOpt(value) {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : void 0;
+}
+function parseOrigin(raw) {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+function parseAllowedOrigins(rawList, appUrl) {
+  const origins = /* @__PURE__ */ new Set();
+  const appOrigin = parseOrigin(appUrl);
+  if (appOrigin) origins.add(appOrigin);
+  if (rawList) {
+    for (const part of rawList.split(",")) {
+      const origin = parseOrigin(part);
+      if (origin) origins.add(origin);
+    }
+  }
+  return Array.from(origins);
+}
 function loadConfig(env = process.env) {
-  const production = env.NODE_ENV === "production";
+  const production = env["NODE_ENV"] === "production";
+  const defaultDist = import_node_fs5.default.existsSync(import_node_path5.default.join(WEB_ROOT, "dist", "index.html")) ? import_node_path5.default.join(WEB_ROOT, "dist") : import_node_fs5.default.existsSync(import_node_path5.default.join(WEB_ROOT, "public", "index.html")) ? import_node_path5.default.join(WEB_ROOT, "public") : import_node_path5.default.join(WEB_ROOT, "dist");
+  const port = Number(env["PORT"] ?? 8080);
+  const baseDomain = cleanOpt(env["BASE_DOMAIN"])?.toLowerCase().replace(/^\.+|\.+$/g, "");
+  const defaultAppUrl = baseDomain ? `https://${baseDomain}` : process.cwd().startsWith("/home/node") ? "https://nutri-vinculo.discloud.dev" : `http://localhost:${port}`;
+  const appUrl = (cleanOpt(env["APP_URL"]) ?? defaultAppUrl).replace(/\/+$/, "");
+  const allowedOrigins = parseAllowedOrigins(env["ALLOWED_ORIGINS"], appUrl);
+  const cookieDomain = cleanOpt(env["COOKIE_DOMAIN"])?.toLowerCase();
   return {
-    port: Number(env.PORT ?? 8080),
-    dataDir: import_node_path4.default.resolve(env.DATA_DIR ?? import_node_path4.default.join(WEB_ROOT, "data")),
+    port,
+    dataDir: import_node_path5.default.resolve(env["DATA_DIR"] ?? import_node_path5.default.join(WEB_ROOT, "data")),
     production,
-    allowRegistration: bool(env.ALLOW_REGISTRATION, true),
-    cookieSecure: bool(env.COOKIE_SECURE, production),
-    sessionDays: Number(env.SESSION_DAYS ?? 30),
-    clientDist: import_node_path4.default.resolve(env.CLIENT_DIST ?? import_node_path4.default.join(WEB_ROOT, "dist")),
-    trustProxy: bool(env.TRUST_PROXY, true)
+    allowRegistration: bool(env["ALLOW_REGISTRATION"], true),
+    cookieSecure: bool(env["COOKIE_SECURE"], production),
+    sessionDays: Number(env["SESSION_DAYS"] ?? 30),
+    clientDist: import_node_path5.default.resolve(env["CLIENT_DIST"] ?? defaultDist),
+    trustProxy: bool(env["TRUST_PROXY"], true),
+    appUrl,
+    allowedOrigins,
+    baseDomain,
+    cookieDomain,
+    googleClientId: cleanOpt(env["GOOGLE_CLIENT_ID"]),
+    googleClientSecret: cleanOpt(env["GOOGLE_CLIENT_SECRET"]),
+    ownerEmail: (cleanOpt(env["SAAS_OWNER_EMAIL"]) ?? DEFAULT_SAAS_OWNER_EMAIL).toLowerCase()
   };
 }
 
 // server/index.ts
-var config = loadConfig();
-if (!import_node_fs5.default.existsSync(import_node_path5.default.join(config.clientDist, "index.html"))) {
-  console.log("Construindo interface web do OpenNutri BR...");
-  (0, import_node_child_process.execSync)("npm run build:client", { cwd: WEB_ROOT, stdio: "inherit" });
+function loadDotEnvIfPresent(rootDir) {
+  const envPath = import_node_path6.default.join(rootDir, ".env");
+  if (!import_node_fs6.default.existsSync(envPath)) return;
+  const content = import_node_fs6.default.readFileSync(envPath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).replace(/^export\s+/, "").trim();
+    if (!key || process.env[key] !== void 0) continue;
+    let val = line.slice(eq + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
+      val = val.slice(1, -1);
+    }
+    process.env[key] = val;
+  }
 }
-var { app, auth, close } = createApp(config);
-auth.purgeExpired();
-var purgeTimer = setInterval(() => auth.purgeExpired(), 6 * 36e5);
-purgeTimer.unref();
-var server = app.listen(config.port, "0.0.0.0", () => {
-  console.log(`OpenNutri BR Web ouvindo em http://0.0.0.0:${config.port} (dados em ${config.dataDir})`);
-});
-function shutdown() {
-  clearInterval(purgeTimer);
-  server.close(() => {
-    close();
-    process.exit(0);
+async function main() {
+  loadDotEnvIfPresent(WEB_ROOT);
+  const config = loadConfig();
+  if (!import_node_fs6.default.existsSync(import_node_path6.default.join(config.clientDist, "index.html")) && import_node_fs6.default.existsSync(import_node_path6.default.join(WEB_ROOT, "client", "index.html"))) {
+    console.log("Construindo interface web do NutriV\xEDnculo...");
+    (0, import_node_child_process.execSync)("npm run build:client", { cwd: WEB_ROOT, stdio: "inherit" });
+  }
+  await initSqlite();
+  const { app, auth, close } = createApp(config);
+  auth.purgeExpired();
+  const purgeTimer = setInterval(() => auth.purgeExpired(), 6 * 36e5);
+  purgeTimer.unref?.();
+  const server = app.listen(config.port, "0.0.0.0", () => {
+    console.log(`NutriV\xEDnculo Web ouvindo em http://0.0.0.0:${config.port} (dados em ${config.dataDir}, est\xE1ticos em ${config.clientDist})`);
   });
+  function shutdown() {
+    clearInterval(purgeTimer);
+    server.close(() => {
+      close();
+      process.exit(0);
+    });
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+main().catch((err) => {
+  console.error("[opennutri-web] falha ao iniciar:", err);
+  process.exit(1);
+});

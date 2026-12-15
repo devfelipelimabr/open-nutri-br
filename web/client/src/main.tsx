@@ -11,6 +11,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { AuthProvider } from './lib/auth';
 import { ThemeProvider } from './lib/theme';
+import { PWAProvider } from './lib/usePWAInstall';
 import './styles.css';
 
 const queryClient = new QueryClient({
@@ -26,11 +27,13 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <BrowserRouter>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
-        </BrowserRouter>
+        <PWAProvider>
+          <BrowserRouter>
+            <AuthProvider>
+              <App />
+            </AuthProvider>
+          </BrowserRouter>
+        </PWAProvider>
       </ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,

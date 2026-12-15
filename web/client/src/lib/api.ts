@@ -21,11 +21,139 @@ import type { TaskFilter } from '@mobile/data/repositories/tasks';
 import type { BackupFile } from '@mobile/data/services/backupService';
 import type { CalculationOutcome } from '@mobile/domain/calculators/types';
 
+import { getPreviewTenantSlug } from './tenantContext';
+
+export type UserRole = 'owner' | 'admin' | 'member';
+export type AccountStatus = 'active' | 'suspended';
+export type PlanTier = 'autonomo' | 'clinica' | 'enterprise';
+export type InquiryStatus = 'novo' | 'em_contato' | 'convertido' | 'arquivado';
+
 export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  subdomain: string;
+  clinic_name: string | null;
+  avatar_url: string | null;
+  auth_provider: 'local' | 'google';
+  has_password: boolean;
+  role: UserRole;
+  status: AccountStatus;
+  plan_tier: PlanTier;
+  is_admin: boolean;
   created_at: string;
+}
+
+export interface ActiveTenant {
+  slug: string;
+  source: 'host' | 'header' | 'query';
+  found: boolean;
+  clinic_name: string | null;
+  owner_name: string | null;
+}
+
+export interface AuthMeResponse {
+  user: AuthUser | null;
+  allowRegistration: boolean;
+  maintenanceNotice?: string;
+  googleAuthEnabled: boolean;
+  googleCallbackUrl: string;
+  baseDomain: string | null;
+  tenant: ActiveTenant | null;
+  tenantMismatch: boolean;
+  userTenantUrl: string | null;
+}
+
+export interface AdminTenantMetrics {
+  dbSizeBytes: number;
+  patients: number;
+  consultations: number;
+  mealPlans: number;
+  appointments: number;
+  calculations: number;
+}
+
+export interface AdminTenantItem extends AuthUser {
+  admin_notes: string | null;
+  active_sessions: number;
+  last_seen_at: string | null;
+  tenantUrl: string;
+  metrics: AdminTenantMetrics;
+}
+
+export interface AdminOverviewResponse {
+  ownerEmail: string;
+  kpis: {
+    totalTenants: number;
+    activeTenants: number;
+    suspendedTenants: number;
+    newLast7Days: number;
+    activeSessions: number;
+    openInquiries: number;
+    totalInquiries: number;
+    totalStorageBytes: number;
+    totalPatients: number;
+    totalConsultations: number;
+    totalMealPlans: number;
+    totalAppointments: number;
+    totalCalculations: number;
+  };
+  breakdown: {
+    byPlan: Record<PlanTier, number>;
+    byProvider: { google: number; local: number };
+  };
+  system: {
+    appUrl: string;
+    baseDomain: string | null;
+    googleAuthEnabled: boolean;
+    allowRegistration: boolean;
+    defaultPlan: PlanTier;
+    maintenanceNotice: string;
+    nodeVersion: string;
+    uptimeSeconds: number;
+  };
+  recentTenants: AdminTenantItem[];
+}
+
+export interface AdminSessionItem {
+  id: string;
+  user_id: string;
+  user_name: string;
+  user_email: string;
+  subdomain: string;
+  user_agent: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+}
+
+export interface ClinicInquiryItem {
+  id: string;
+  contact_name: string;
+  contact_email: string;
+  clinic_name: string;
+  team_size: string;
+  status: InquiryStatus;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminAuditItem {
+  id: string;
+  actor_user_id: string;
+  actor_email: string;
+  action: string;
+  target_user_id: string | null;
+  target_email: string | null;
+  summary: string;
+  created_at: string;
+}
+
+export interface PlatformSettingsData {
+  allowRegistration: boolean;
+  defaultPlan: PlanTier;
+  maintenanceNotice: string;
 }
 
 export interface SessionInfo {
@@ -42,12 +170,27 @@ export class ApiError extends Error {
   }
 }
 
+// Token mantido apenas em memória RAM (nunca em localStorage/sessionStorage) como fallback
+// quando um iframe cross-site bloqueia cookies de terceiros.
+let memorySessionToken: string | null = null;
+
+export function setMemorySessionToken(token: string | null) {
+  memorySessionToken = token && token.length > 0 ? token : null;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'OpenNutriWeb');
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (memorySessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${memorySessionToken}`);
+  }
+  const previewTenant = getPreviewTenantSlug();
+  if (previewTenant && !headers.has('X-Tenant-Slug')) {
+    headers.set('X-Tenant-Slug', previewTenant);
+  }
 
-  const res = await fetch(path, { ...init, headers, credentials: 'include' });
+  const res = await fetch(path, { ...init, headers, credentials: 'include', cache: 'no-store' });
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {
@@ -59,18 +202,60 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
+    if (res.status === 401) {
+      memorySessionToken = null;
+    }
     throw new ApiError(res.status, typeof data.error === 'string' ? data.error : `Erro ${res.status}`);
   }
   return data as T;
 }
 
 export const api = {
-  // Auth
-  me: () => request<{ user: AuthUser | null; allowRegistration: boolean }>('/api/auth/me'),
-  register: (body: { name: string; email: string; password: string }) =>
-    request<{ user: AuthUser }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  // Auth & Tenant
+  me: () => request<AuthMeResponse>('/api/auth/me'),
+  googleAuthUrl: () =>
+    request<{ url: string; redirectUri: string; state: string; handshakeNonce: string }>('/api/auth/google/url'),
+  googleExchange: (exchangeCode: string) =>
+    request<{ user: AuthUser; sessionToken: string }>('/api/auth/google/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ exchangeCode }),
+    }),
+  googleComplete: (body: { code: string; state: string; handshakeNonce: string }) =>
+    request<{ user: AuthUser; sessionToken: string }>('/api/auth/google/complete', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  googlePoll: (body: { state: string; handshakeNonce: string }) =>
+    request<
+      | { status: 'pending' }
+      | { status: 'authenticated'; user: AuthUser; sessionToken: string }
+      | { status: 'error'; error: string }
+    >('/api/auth/google/poll', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  checkSubdomain: (slug: string) =>
+    request<{ available: boolean; slug: string; error: string | null; previewUrl?: string }>(
+      `/api/auth/subdomain-check?slug=${encodeURIComponent(slug)}`,
+    ),
+  register: (body: {
+    name: string;
+    email: string;
+    password: string;
+    subdomain?: string;
+    clinicName?: string;
+  }) =>
+    request<{ user: AuthUser; tenantUrl: string; sessionToken?: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   login: (body: { email: string; password: string }) =>
-    request<{ user: AuthUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+    request<{ user: AuthUser; sessionToken?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateTenant: (body: { subdomain: string; clinicName: string }) =>
+    request<{ user: AuthUser; tenantUrl: string }>('/api/auth/tenant', { method: 'PATCH', body: JSON.stringify(body) }),
   logout: () => request<{ ok: true }>('/api/auth/logout', { method: 'POST' }),
   sessions: () => request<{ sessions: SessionInfo[] }>('/api/auth/sessions'),
   revokeSession: (id: string) => request<{ ok: true }>(`/api/auth/sessions/${id}`, { method: 'DELETE' }),
@@ -80,8 +265,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
-  deleteAccount: (password: string) =>
-    request<{ ok: true }>('/api/auth/account', { method: 'DELETE', body: JSON.stringify({ password }) }),
+  deleteAccount: (body: { password?: string; confirmEmail?: string }) =>
+    request<{ ok: true }>('/api/auth/account', { method: 'DELETE', body: JSON.stringify(body) }),
 
   // Dashboard
   dashboard: () =>
@@ -302,4 +487,73 @@ export const api = {
   exportBackup: () => request<{ backup: BackupFile }>('/api/backup/export', { method: 'POST' }),
   restoreBackup: (backup: BackupFile) =>
     request<{ ok: true }>('/api/backup/restore', { method: 'POST', body: JSON.stringify({ backup }) }),
+
+  // Public Clinic Inquiry
+  submitClinicInquiry: (body: { name: string; email: string; clinicName: string; teamSize: string }) =>
+    request<{ ok: true; id: string }>('/api/auth/clinic-inquiry', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // SaaS Admin (Owner / Admin only)
+  adminOverview: () => request<AdminOverviewResponse>('/api/admin/overview'),
+  adminListTenants: (params: { search?: string; status?: string; plan?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.status && params.status !== 'all') qs.set('status', params.status);
+    if (params.plan && params.plan !== 'all') qs.set('plan', params.plan);
+    const query = qs.toString();
+    return request<{ tenants: AdminTenantItem[]; total: number }>(
+      query ? `/api/admin/tenants?${query}` : '/api/admin/tenants',
+    );
+  },
+  adminCreateTenant: (body: {
+    name: string;
+    email: string;
+    password: string;
+    clinicName?: string;
+    subdomain?: string;
+    planTier?: PlanTier;
+  }) =>
+    request<{ tenant: AdminTenantItem }>('/api/admin/tenants', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  adminUpdateTenant: (
+    id: string,
+    body: {
+      role?: UserRole;
+      status?: AccountStatus;
+      plan_tier?: PlanTier;
+      clinic_name?: string | null;
+      admin_notes?: string | null;
+    },
+  ) =>
+    request<{ tenant: AdminTenantItem }>(`/api/admin/tenants/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  adminRevokeTenantSessions: (id: string) =>
+    request<{ ok: true; revoked: number }>(`/api/admin/tenants/${encodeURIComponent(id)}/revoke-sessions`, {
+      method: 'POST',
+    }),
+  adminDeleteTenant: (id: string) =>
+    request<{ ok: true }>(`/api/admin/tenants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminListSessions: () => request<{ sessions: AdminSessionItem[] }>('/api/admin/sessions'),
+  adminRevokeSession: (id: string) =>
+    request<{ ok: true }>(`/api/admin/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminListInquiries: () => request<{ inquiries: ClinicInquiryItem[] }>('/api/admin/inquiries'),
+  adminUpdateInquiry: (id: string, body: { status?: InquiryStatus; notes?: string | null }) =>
+    request<{ inquiry: ClinicInquiryItem }>(`/api/admin/inquiries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  adminGetSettings: () =>
+    request<{ settings: PlatformSettingsData; ownerEmail: string }>('/api/admin/settings'),
+  adminUpdateSettings: (body: Partial<PlatformSettingsData>) =>
+    request<{ settings: PlatformSettingsData }>('/api/admin/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  adminListAudit: () => request<{ logs: AdminAuditItem[] }>('/api/admin/audit'),
 };

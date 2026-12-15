@@ -55,48 +55,18 @@ export function HomePage() {
           </h1>
           <div className="hero-sub">{formatWeekday(now)}</div>
         </div>
-        <div className="row">
-          <div
-            style={{
-              background: 'rgba(255,255,255,0.16)',
-              borderRadius: 14,
-              padding: '10px 16px',
-              textAlign: 'center',
-              minWidth: 96,
-            }}
-          >
-            <div style={{ fontSize: 22, fontWeight: 900 }} className="tabular">
-              {data?.todayAppointments.length ?? '–'}
-            </div>
-            <div style={{ fontSize: 12, opacity: 0.9 }}>hoje</div>
+        <div className="hero-stats">
+          <div className="hero-stat-box">
+            <div className="hero-stat-value tabular">{data?.todayAppointments.length ?? '–'}</div>
+            <div className="hero-stat-label">hoje</div>
           </div>
-          <div
-            style={{
-              background: 'rgba(255,255,255,0.16)',
-              borderRadius: 14,
-              padding: '10px 16px',
-              textAlign: 'center',
-              minWidth: 96,
-            }}
-          >
-            <div style={{ fontSize: 22, fontWeight: 900 }} className="tabular">
-              {data?.openTasksCount ?? '–'}
-            </div>
-            <div style={{ fontSize: 12, opacity: 0.9 }}>tarefas</div>
+          <div className="hero-stat-box">
+            <div className="hero-stat-value tabular">{data?.openTasksCount ?? '–'}</div>
+            <div className="hero-stat-label">tarefas</div>
           </div>
-          <div
-            style={{
-              background: 'rgba(255,255,255,0.16)',
-              borderRadius: 14,
-              padding: '10px 16px',
-              textAlign: 'center',
-              minWidth: 96,
-            }}
-          >
-            <div style={{ fontSize: 22, fontWeight: 900 }} className="tabular">
-              {data?.patientCount ?? '–'}
-            </div>
-            <div style={{ fontSize: 12, opacity: 0.9 }}>pacientes</div>
+          <div className="hero-stat-box">
+            <div className="hero-stat-value tabular">{data?.patientCount ?? '–'}</div>
+            <div className="hero-stat-label">pacientes</div>
           </div>
         </div>
       </div>
@@ -114,25 +84,29 @@ export function HomePage() {
       )}
 
       {/* Ações rápidas */}
-      <div className="grid-4">
-        <Link to="/pacientes?novo=1" className="list-item">
-          <span className="row" style={{ fontWeight: 800 }}>
-            <IoPersonAddOutline size={20} color="var(--primary)" /> Novo paciente
+      <div className="grid-4 grid-mobile-2 quick-actions-grid">
+        <Link to="/pacientes?novo=1" className="list-item quick-action-item">
+          <span className="row" style={{ fontWeight: 800, flexWrap: 'nowrap', gap: 8 }}>
+            <IoPersonAddOutline size={20} color="var(--primary)" style={{ flexShrink: 0 }} />
+            <span>Novo paciente</span>
           </span>
         </Link>
-        <Link to="/agenda?novo=1" className="list-item">
-          <span className="row" style={{ fontWeight: 800 }}>
-            <IoCalendarOutline size={20} color="var(--primary)" /> Agendar
+        <Link to="/agenda?novo=1" className="list-item quick-action-item">
+          <span className="row" style={{ fontWeight: 800, flexWrap: 'nowrap', gap: 8 }}>
+            <IoCalendarOutline size={20} color="var(--primary)" style={{ flexShrink: 0 }} />
+            <span>Agendar</span>
           </span>
         </Link>
-        <Link to="/tarefas?novo=1" className="list-item">
-          <span className="row" style={{ fontWeight: 800 }}>
-            <IoCheckboxOutline size={20} color="var(--primary)" /> Nova tarefa
+        <Link to="/tarefas?novo=1" className="list-item quick-action-item">
+          <span className="row" style={{ fontWeight: 800, flexWrap: 'nowrap', gap: 8 }}>
+            <IoCheckboxOutline size={20} color="var(--primary)" style={{ flexShrink: 0 }} />
+            <span>Nova tarefa</span>
           </span>
         </Link>
-        <Link to="/planos?novo=1" className="list-item">
-          <span className="row" style={{ fontWeight: 800 }}>
-            <IoRestaurantOutline size={20} color="var(--primary)" /> Novo plano
+        <Link to="/planos?novo=1" className="list-item quick-action-item">
+          <span className="row" style={{ fontWeight: 800, flexWrap: 'nowrap', gap: 8 }}>
+            <IoRestaurantOutline size={20} color="var(--primary)" style={{ flexShrink: 0 }} />
+            <span>Novo plano</span>
           </span>
         </Link>
       </div>
@@ -149,7 +123,7 @@ export function HomePage() {
           </Link>
         </div>
 
-        <div className="grid-4">
+        <div className="grid-4 grid-mobile-2">
           {MODULES.map((mod) => {
             const count = CATALOG.filter((c) => c.module === mod.key).length;
             return (

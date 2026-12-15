@@ -166,20 +166,10 @@ export function CalculatorDetailPage() {
     <div className="stack" style={{ gap: 16 }}>
       <div className={`hero area-${mod?.colorKey ?? 'coral'}`}>
         <div style={{ flex: 1, minWidth: 200 }}>
-          <div className="row" style={{ marginBottom: 6 }}>
-            <Link
-              to="/calculadoras"
-              style={{
-                color: 'inherit',
-                opacity: 0.9,
-                fontWeight: 700,
-                fontSize: 13,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
-            >
-              <IoArrowBackOutline size={15} /> {mod?.label ?? 'Calculadoras'}
+          <div className="row" style={{ marginBottom: 4 }}>
+            <Link to="/calculadoras" className="calc-back-link">
+              <IoArrowBackOutline size={16} aria-hidden="true" />
+              <span>{mod?.label ?? 'Calculadoras'}</span>
             </Link>
           </div>
           <h1>{entry.name}</h1>

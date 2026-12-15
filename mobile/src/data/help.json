@@ -2,7 +2,7 @@
   {
     "slug": "primeiros-passos",
     "title": "Primeiros passos",
-    "summary": "O OpenNutri BR reúne calculadoras clínicas, fichas de pacientes, plano alimentar e agenda num app que funciona sem internet e sem conta. Este guia mostra o caminho básico.",
+    "summary": "O NutriVínculo reúne calculadoras clínicas, fichas de pacientes, plano alimentar e agenda num app que funciona sem internet e sem conta. Este guia mostra o caminho básico.",
     "keywords": [
       "começar",
       "instalar",
@@ -654,7 +654,7 @@
   {
     "slug": "acessibilidade",
     "title": "Acessibilidade",
-    "summary": "O OpenNutri BR é feito para ser usado por todos os profissionais, inclusive quem usa leitor de tela, fonte ampliada ou outras tecnologias assistivas. Esta é a declaração de acessibilidade do app.",
+    "summary": "O NutriVínculo é feito para ser usado por todos os profissionais, inclusive quem usa leitor de tela, fonte ampliada ou outras tecnologias assistivas. Esta é a declaração de acessibilidade do app.",
     "keywords": [
       "acessibilidade",
       "leitor de tela",
@@ -807,7 +807,7 @@
       },
       {
         "type": "p",
-        "text": "Em **Mais → Sobre o OpenNutri BR → Novidades**."
+        "text": "Em **Mais → Sobre o NutriVínculo → Novidades**."
       },
       {
         "type": "h2",
@@ -815,7 +815,7 @@
       },
       {
         "type": "p",
-        "text": "Em **Mais → Sobre o OpenNutri BR → Como citar**."
+        "text": "Em **Mais → Sobre o NutriVínculo → Como citar**."
       },
       {
         "type": "h2",

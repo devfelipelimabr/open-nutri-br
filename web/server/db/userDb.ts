@@ -104,6 +104,69 @@ export class UserDatabases {
     }
   }
 
+  /**
+   * Lê apenas contagens agregadas e tamanho em disco do SQLite do consultório
+   * (sem acessar nomes, anamneses ou dados sensíveis de pacientes — LGPD).
+   */
+  async getTenantMetrics(userId: string): Promise<{
+    dbSizeBytes: number;
+    patients: number;
+    consultations: number;
+    mealPlans: number;
+    appointments: number;
+    calculations: number;
+  }> {
+    const file = this.fileOf(userId);
+    if (!fs.existsSync(file)) {
+      return {
+        dbSizeBytes: 0,
+        patients: 0,
+        consultations: 0,
+        mealPlans: 0,
+        appointments: 0,
+        calculations: 0,
+      };
+    }
+
+    let dbSizeBytes = 0;
+    try {
+      dbSizeBytes = fs.statSync(file).size;
+    } catch {
+      dbSizeBytes = 0;
+    }
+
+    try {
+      const counts = await this.run(userId, async (db) => {
+        const countTable = async (table: string): Promise<number> => {
+          try {
+            const row = await db.getFirstAsync<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`);
+            return Number(row?.n ?? 0);
+          } catch {
+            return 0;
+          }
+        };
+        const [patients, consultations, mealPlans, appointments, calculations] = await Promise.all([
+          countTable('patients'),
+          countTable('consultations'),
+          countTable('meal_plans'),
+          countTable('appointments'),
+          countTable('saved_calculations'),
+        ]);
+        return { patients, consultations, mealPlans, appointments, calculations };
+      });
+      return { dbSizeBytes, ...counts };
+    } catch {
+      return {
+        dbSizeBytes,
+        patients: 0,
+        consultations: 0,
+        mealPlans: 0,
+        appointments: 0,
+        calculations: 0,
+      };
+    }
+  }
+
   closeAll() {
     for (const entry of this.open.values()) entry.raw.close();
     this.open.clear();
