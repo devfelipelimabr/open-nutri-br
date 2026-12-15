@@ -1,7 +1,8 @@
 {
-  "name": "opennutri-br-workspace",
+  "name": "nutrivinculo-workspace",
   "version": "1.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "scripts": {
     "postinstall": "npm --prefix web install --no-audit --no-fund",
     "dev": "npm --prefix web run dev:aistudio",

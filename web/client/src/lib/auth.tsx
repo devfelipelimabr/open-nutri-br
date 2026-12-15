@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, type ReactNode } from 'react';
-import { api, setMemorySessionToken, type ActiveTenant, type AuthUser } from './api';
+import { api, setMemorySessionToken, type ActiveTenant, type AuthMeResponse, type AuthUser } from './api';
 import { extractOAuthExchangeCodeFromHash } from './tenantContext';
 import { useTheme } from './theme';
 
@@ -40,6 +40,7 @@ interface AuthContextValue {
   tenant: ActiveTenant | null;
   tenantMismatch: boolean;
   userTenantUrl: string | null;
+  lgpd: AuthMeResponse['lgpd'] | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (params: {
@@ -48,6 +49,7 @@ interface AuthContextValue {
     password: string;
     subdomain?: string;
     clinicName?: string;
+    acceptedPrivacy?: boolean;
   }) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -83,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     password: string;
     subdomain?: string;
     clinicName?: string;
+    acceptedPrivacy?: boolean;
   }) => {
     const res = await api.register(params);
     if (res.sessionToken) setMemorySessionToken(res.sessionToken);
@@ -111,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         tenant: data?.tenant ?? null,
         tenantMismatch: data?.tenantMismatch ?? false,
         userTenantUrl: data?.userTenantUrl ?? null,
+        lgpd: data?.lgpd ?? null,
         loading: isLoading,
         login,
         register,

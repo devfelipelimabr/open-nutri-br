@@ -733,18 +733,18 @@
   {
     "slug": "perguntas-frequentes",
     "title": "Perguntas frequentes",
-    "summary": "Respostas curtas para as dúvidas mais comuns sobre o app, os dados e o projeto.",
+    "summary": "Respostas curtas para as dúvidas mais comuns sobre o NutriVínculo, os dados e os planos.",
     "keywords": [
       "dúvida",
       "pergunta",
       "faq",
-      "gratuito",
-      "grátis",
+      "planos",
+      "assinatura",
       "preço",
       "pago",
-      "código aberto",
-      "open source",
-      "github",
+      "proprietário",
+      "licença",
+      "suporte",
       "iphone",
       "ios",
       "android",
@@ -757,25 +757,24 @@
       "atualizar",
       "versão",
       "novidades",
-      "licença",
       "citar"
     ],
     "blocks": [
       {
         "type": "h2",
-        "text": "O app é gratuito?"
+        "text": "O NutriVínculo é gratuito ou open source?"
       },
       {
         "type": "p",
-        "text": "Sim, e todas as funcionalidades são abertas a todos. O código é aberto sob a licença GPL-3.0: qualquer pessoa pode ler, conferir, adaptar e contribuir."
+        "text": "Não. O NutriVínculo é uma plataforma SaaS proprietária (software comercial de código fechado), com todos os direitos reservados. Oferecemos planos para consultórios individuais e clínicas, além de período de avaliação."
       },
       {
         "type": "h2",
-        "text": "Funciona no iPhone e no computador?"
+        "text": "Funciona no celular e no computador?"
       },
       {
         "type": "p",
-        "text": "O app roda no Android, no iOS e no navegador. Os dados de cada aparelho são independentes: para levar as fichas de um para outro, use o backup."
+        "text": "Sim. O NutriVínculo funciona no navegador (computador, tablet e celular) e pode ser instalado como aplicativo PWA na tela inicial, mantendo seus dados sincronizados com o banco isolado do seu consultório."
       },
       {
         "type": "h2",
@@ -783,7 +782,7 @@
       },
       {
         "type": "p",
-        "text": "Não. Só para salvar o backup na nuvem, se você escolher o Google Drive, ou para abrir links externos."
+        "text": "A plataforma web exige conexão com a internet para salvar e consultar registros no banco isolado do seu consultório. Você também pode exportar backups cifrados (AES-256-GCM) sempre que desejar."
       },
       {
         "type": "h2",
@@ -791,7 +790,7 @@
       },
       {
         "type": "p",
-        "text": "Cada fórmula foi conferida na fonte primária, e o exemplo publicado de cada método é testado automaticamente nas duas implementações do projeto. Mesmo assim, as calculadoras apoiam e não substituem o julgamento clínico. Veja **Mais → Referências e auditoria**."
+        "text": "Cada fórmula foi conferida na fonte primária e testada automaticamente com os exemplos publicados de cada método. Mesmo assim, as calculadoras apoiam e não substituem o julgamento clínico. Veja **Mais → Referências (55)**."
       },
       {
         "type": "h2",
@@ -799,7 +798,7 @@
       },
       {
         "type": "p",
-        "text": "Em **Mais → Relatar um problema**. O app monta o relato com informações técnicas (versão, sistema, erros registrados no aparelho) e abre o GitHub já preenchido. Nada é enviado sem você ver. Não inclua dados de pacientes."
+        "text": "Entre em contato com nosso canal de suporte oficial informando a tela, o navegador e os passos para reproduzir o problema. Nunca inclua dados reais de pacientes em mensagens de suporte."
       },
       {
         "type": "h2",
@@ -807,23 +806,23 @@
       },
       {
         "type": "p",
-        "text": "Em **Mais → Sobre o NutriVínculo → Novidades**."
+        "text": "Em **Mais → Sobre e créditos → Novidades (Changelog)**."
       },
       {
         "type": "h2",
-        "text": "Como citar o app num trabalho?"
+        "text": "Como citar o NutriVínculo num trabalho?"
       },
       {
         "type": "p",
-        "text": "Em **Mais → Sobre o NutriVínculo → Como citar**."
+        "text": "Cite o nome da plataforma (NutriVínculo), a versão utilizada e a referência científica primária exibida dentro de cada calculadora."
       },
       {
         "type": "h2",
-        "text": "O app fica com os dados dos meus pacientes?"
+        "text": "Quem é o dono dos dados dos meus pacientes?"
       },
       {
         "type": "p",
-        "text": "Não. Os dados ficam só no seu aparelho; ninguém mais tem acesso. Veja Privacidade e LGPD."
+        "text": "Você (nutricionista/clínica) é o Controlador dos dados dos seus pacientes, em banco SQLite isolado por conta, conforme a LGPD. Você pode exportar prontuários em JSON, gerar backup cifrado ou excluir a conta integralmente a qualquer momento."
       }
     ]
   }

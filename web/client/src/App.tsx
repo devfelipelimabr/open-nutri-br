@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { CookieNotice, LegalAcceptanceBanner } from './components/CookieNotice';
 import { Layout } from './components/Layout';
 import { OfflineIndicator, PWAUpdateBanner } from './components/PWAControls';
 import { ToastHost } from './components/ui';
@@ -19,12 +20,15 @@ import { MealPlansPage } from './pages/MealPlansPage';
 import { MorePage } from './pages/MorePage';
 import { PatientDetailPage } from './pages/PatientDetailPage';
 import { PatientsPage } from './pages/PatientsPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TasksPage } from './pages/TasksPage';
+import { TermsPage } from './pages/TermsPage';
 
 function AuthenticatedShell() {
   useSettings();
   return (
     <Layout>
+      <LegalAcceptanceBanner />
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/calculadoras" element={<CalculatorsPage />} />
@@ -128,6 +132,8 @@ export function App() {
     <>
       <Routes>
         <Route path="/sobre" element={<LandingPage />} />
+        <Route path="/privacidade" element={<PrivacyPolicyPage />} />
+        <Route path="/termos" element={<TermsPage />} />
         <Route path="/entrar" element={user ? <Navigate to="/" replace /> : <AuthPage />} />
         {user ? (
           <Route path="/*" element={<AuthenticatedShell />} />
@@ -138,6 +144,7 @@ export function App() {
           </>
         )}
       </Routes>
+      <CookieNotice />
       <OfflineIndicator />
       <PWAUpdateBanner />
       <ToastHost />

@@ -28,6 +28,134 @@ export type AccountStatus = 'active' | 'suspended';
 export type PlanTier = 'autonomo' | 'clinica' | 'enterprise';
 export type InquiryStatus = 'novo' | 'em_contato' | 'convertido' | 'arquivado';
 
+export type LegalBasis = 'tutela_saude' | 'consentimento' | 'execucao_contrato' | 'obrigacao_legal';
+export type ConsentStatus = 'ativo' | 'pendente' | 'revogado';
+export type DsarRequestType =
+  | 'confirmacao_acesso'
+  | 'correcao'
+  | 'anonimizacao_eliminacao'
+  | 'portabilidade'
+  | 'revogacao_consentimento'
+  | 'oposicao_informacao';
+export type DsarStatus = 'aberto' | 'em_analise' | 'concluido' | 'recusado';
+export type DsarRequesterRole = 'nutricionista' | 'paciente' | 'visitante';
+
+export interface LgpdPublicSettings {
+  dpoName: string;
+  dpoEmail: string;
+  privacyPolicyVersion: string;
+  termsVersion: string;
+  retentionYears: number;
+}
+
+export interface LgpdCookieItem {
+  name: string;
+  kind: string;
+  purpose: string;
+  duration: string;
+}
+
+export interface LgpdPolicyInfoResponse extends LgpdPublicSettings {
+  cookiePolicy: {
+    usesTrackingCookies: boolean;
+    usesAdvertisingCookies: boolean;
+    items: LgpdCookieItem[];
+  };
+}
+
+export interface PrivacyRequestItem {
+  id: string;
+  protocol_code: string;
+  requester_name: string;
+  requester_email: string;
+  requester_role: DsarRequesterRole;
+  request_type: DsarRequestType;
+  details: string;
+  status: DsarStatus;
+  response_note: string | null;
+  due_at: string;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface UserConsentLogItem {
+  id: string;
+  user_id: string;
+  document_type: string;
+  document_version: string;
+  accepted: number;
+  ip_hash: string | null;
+  user_agent: string | null;
+  created_at: string;
+}
+
+export interface PatientConsentRecord {
+  patient_id: string;
+  legal_basis: LegalBasis;
+  status: ConsentStatus;
+  term_version: string;
+  is_minor: number;
+  guardian_name: string | null;
+  guardian_cpf: string | null;
+  purpose: string | null;
+  notes: string | null;
+  granted_at: string | null;
+  revoked_at: string | null;
+  updated_at: string;
+}
+
+export interface LgpdAccessLogItem {
+  id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  created_at: string;
+}
+
+export interface RopaSummary {
+  totalPatients: number;
+  activeConsents: number;
+  pendingConsents: number;
+  revokedConsents: number;
+  minorsCount: number;
+  minorsPendingGuardian: number;
+  totalConsultations: number;
+  totalMealPlans: number;
+  totalAttachments: number;
+  totalAuditEvents: number;
+}
+
+export interface TenantLgpdOverviewResponse {
+  policy: LgpdPublicSettings;
+  account: {
+    privacy_policy_version: string | null;
+    privacy_accepted_at: string | null;
+    terms_version: string | null;
+    terms_accepted_at: string | null;
+    acceptedLatest: boolean;
+  };
+  consentLogs: UserConsentLogItem[];
+  ropa: RopaSummary;
+  recentLogs: LgpdAccessLogItem[];
+  lastBackupAt: string | null;
+  privacyAcceptedVersion: string | null;
+}
+
+export interface AdminLgpdOverviewResponse {
+  settings: LgpdPublicSettings;
+  metrics: {
+    totalTenants: number;
+    acceptedCurrent: number;
+    pendingAcceptance: number;
+    totalRequests: number;
+    openRequests: number;
+    overdueRequests: number;
+  };
+  requests: PrivacyRequestItem[];
+}
+
 export interface AuthUser {
   id: string;
   name: string;
@@ -41,6 +169,10 @@ export interface AuthUser {
   status: AccountStatus;
   plan_tier: PlanTier;
   is_admin: boolean;
+  privacy_policy_version: string | null;
+  privacy_accepted_at: string | null;
+  terms_version: string | null;
+  terms_accepted_at: string | null;
   created_at: string;
 }
 
@@ -62,6 +194,7 @@ export interface AuthMeResponse {
   tenant: ActiveTenant | null;
   tenantMismatch: boolean;
   userTenantUrl: string | null;
+  lgpd?: LgpdPublicSettings & { needsLegalAcceptance: boolean };
 }
 
 export interface AdminTenantMetrics {
@@ -244,6 +377,7 @@ export const api = {
     password: string;
     subdomain?: string;
     clinicName?: string;
+    acceptedPrivacy?: boolean;
   }) =>
     request<{ user: AuthUser; tenantUrl: string; sessionToken?: string }>('/api/auth/register', {
       method: 'POST',
@@ -556,4 +690,76 @@ export const api = {
       body: JSON.stringify(body),
     }),
   adminListAudit: () => request<{ logs: AdminAuditItem[] }>('/api/admin/audit'),
+
+  // LGPD (Público, Consultório, Paciente e Admin DPO)
+  lgpdPolicyInfo: () => request<LgpdPolicyInfoResponse>('/api/lgpd/policy-info'),
+  submitLgpdRequest: (body: {
+    name: string;
+    email: string;
+    role: DsarRequesterRole;
+    requestType: DsarRequestType;
+    details: string;
+  }) =>
+    request<{ ok: true; protocolCode: string; dueAt: string; request: PrivacyRequestItem }>('/api/lgpd/requests', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  lgpdAcceptTerms: () => request<{ ok: true; user: AuthUser }>('/api/lgpd/accept-terms', { method: 'POST' }),
+  lgpdOverview: () => request<TenantLgpdOverviewResponse>('/api/lgpd/overview'),
+  lgpdMyData: () => request<Record<string, unknown>>('/api/lgpd/my-data'),
+  lgpdAuditLogs: (patientId?: string, limit = 50) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (patientId) qs.set('patientId', patientId);
+    return request<{ logs: LgpdAccessLogItem[] }>(`/api/lgpd/audit-logs?${qs.toString()}`);
+  },
+  getPatientConsent: (patientId: string) =>
+    request<{
+      consent: PatientConsentRecord | null;
+      isMinor: boolean;
+      termVersion: string;
+      logs: LgpdAccessLogItem[];
+    }>(`/api/patients/${encodeURIComponent(patientId)}/lgpd/consent`),
+  savePatientConsent: (
+    patientId: string,
+    body: {
+      legal_basis: LegalBasis;
+      status: ConsentStatus;
+      guardian_name?: string | null;
+      guardian_cpf?: string | null;
+      purpose?: string | null;
+      notes?: string | null;
+    },
+  ) =>
+    request<{ consent: PatientConsentRecord; isMinor: boolean }>(
+      `/api/patients/${encodeURIComponent(patientId)}/lgpd/consent`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    ),
+  revealPatientCpf: (patientId: string) =>
+    request<{ ok: true }>(`/api/patients/${encodeURIComponent(patientId)}/lgpd/reveal-cpf`, {
+      method: 'POST',
+    }),
+  exportPatientLgpd: (patientId: string) =>
+    request<{ dossier: Record<string, unknown> }>(`/api/patients/${encodeURIComponent(patientId)}/lgpd/export`),
+  anonymizePatientLgpd: (patientId: string) =>
+    request<{ ok: true; anonymizedName: string; deletedAttachments: number }>(
+      `/api/patients/${encodeURIComponent(patientId)}/lgpd/anonymize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true }),
+      },
+    ),
+  adminLgpdOverview: () => request<AdminLgpdOverviewResponse>('/api/admin/lgpd/overview'),
+  adminUpdateLgpdSettings: (body: Partial<LgpdPublicSettings>) =>
+    request<{ settings: LgpdPublicSettings }>('/api/admin/lgpd/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  adminUpdateLgpdRequest: (id: string, body: { status?: DsarStatus; responseNote?: string | null }) =>
+    request<{ request: PrivacyRequestItem }>(`/api/admin/lgpd/requests/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
 };

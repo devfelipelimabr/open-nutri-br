@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { openCookiePreferences } from '../components/CookieNotice';
 import { LandingCalculator } from '../components/LandingCalculator';
 import { LandingSubdomainChecker } from '../components/LandingSubdomainChecker';
 import { PWAInstallButton } from '../components/PWAControls';
@@ -46,6 +47,7 @@ export function LandingPage() {
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [teamSize, setTeamSize] = useState('2-5');
+  const [inquiryConsent, setInquiryConsent] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formSubmitted, setFormSubmitted] = useState(false);
@@ -60,6 +62,10 @@ export function LandingPage() {
     });
     if (err) {
       setFormError(err);
+      return;
+    }
+    if (!inquiryConsent) {
+      setFormError('Confirme ciência da Política de Privacidade para enviarmos o retorno comercial.');
       return;
     }
     setFormError(null);
@@ -484,6 +490,20 @@ export function LandingPage() {
                       </div>
                     </div>
 
+                    <label className="lgpd-consent-check" htmlFor="inq-lgpd">
+                      <input
+                        id="inq-lgpd"
+                        type="checkbox"
+                        checked={inquiryConsent}
+                        onChange={(e) => setInquiryConsent(e.target.checked)}
+                        required
+                      />
+                      <span>
+                        Autorizo o uso destes dados exclusivamente para retorno comercial, conforme a{' '}
+                        <Link to="/privacidade">Política de Privacidade (LGPD)</Link>.
+                      </span>
+                    </label>
+
                     {formError && (
                       <div className="lp-form-error" role="alert">
                         {formError}
@@ -516,12 +536,17 @@ export function LandingPage() {
             <a href="#calculadoras">Calculadoras</a>
             <a href="#seguranca">Segurança</a>
             <a href="#planos">Planos</a>
+            <Link to="/privacidade">Privacidade (LGPD)</Link>
+            <Link to="/termos">Termos e DPA</Link>
+            <button type="button" className="lp-footer-btn" onClick={openCookiePreferences}>
+              Preferências de cookies
+            </button>
             <Link to="/entrar">Entrar</Link>
           </nav>
 
           <p className="lp-footer-legal">
-            © {new Date().getFullYear()} NutriVínculo. Dados clínicos isolados por consultório conforme boas práticas da
-            LGPD.
+            © {new Date().getFullYear()} NutriVínculo. Todos os direitos reservados. Software proprietário — dados
+            clínicos isolados por consultório conforme a Lei nº 13.709/2018 (LGPD).
           </p>
         </div>
       </footer>

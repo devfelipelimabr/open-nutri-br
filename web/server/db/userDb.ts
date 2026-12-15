@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { migrate, type SqlDatabase, type SqlParam } from '../shared';
+import { ensureTenantLgpdTables } from './lgpdStore';
 import { SqliteFileDb } from './sqlite';
 
 /**
@@ -66,6 +67,7 @@ export class UserDatabases {
     raw.pragma('busy_timeout = 5000');
     const sql = adapt(raw);
     await migrate(sql);
+    await ensureTenantLgpdTables(sql);
 
     const entry: OpenUserDb = { raw, sql, queue: Promise.resolve(), lastUsed: Date.now() };
     this.open.set(userId, entry);

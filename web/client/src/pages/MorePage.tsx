@@ -17,10 +17,13 @@ import type { ThemePreference } from '@mobile/data/repositories/settings';
 import { CATALOG } from '@mobile/domain/catalog';
 import { AUDIT_STATUS_LABELS } from '@mobile/domain/methodAudit';
 import { formatDateTime } from '@mobile/lib/format';
+import { openCookiePreferences } from '../components/CookieNotice';
 import { PWAInstallButton } from '../components/PWAControls';
 import { toast } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { useAuth, useSettings } from '../lib/auth';
+import { formatDateTimeBr } from '../lib/lgpdHelpers';
+import { downloadTextFile } from '../lib/print';
 import {
   clearPreviewTenantSlug,
   DEFAULT_ROOT_DOMAIN,
@@ -29,7 +32,7 @@ import {
 } from '../lib/tenantContext';
 import { useTheme } from '../lib/theme';
 
-type Section = 'perfil' | 'seguranca' | 'referencias' | 'sobre';
+type Section = 'perfil' | 'lgpd' | 'seguranca' | 'referencias' | 'sobre';
 
 export function MorePage() {
   const { user, baseDomain, logout, refresh } = useAuth();
@@ -135,6 +138,35 @@ export function MorePage() {
     queryKey: ['sessions'],
     queryFn: api.sessions,
     enabled: section === 'seguranca',
+  });
+
+  // LGPD overview & ROPA
+  const lgpdOverviewQuery = useQuery({
+    queryKey: ['lgpd-overview'],
+    queryFn: api.lgpdOverview,
+    enabled: section === 'lgpd',
+  });
+
+  const acceptLegalMutation = useMutation({
+    mutationFn: api.lgpdAcceptTerms,
+    onSuccess: async () => {
+      toast.show('Aceite da Política de Privacidade e DPA registrado.');
+      await Promise.all([qc.invalidateQueries({ queryKey: ['lgpd-overview'] }), refresh()]);
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Não foi possível registrar o aceite.'),
+  });
+
+  const exportMyDataMutation = useMutation({
+    mutationFn: api.lgpdMyData,
+    onSuccess: (payload) => {
+      downloadTextFile(
+        `nutrivinculo-meus-dados-lgpd-${user?.subdomain || 'conta'}.json`,
+        JSON.stringify(payload, null, 2),
+      );
+      toast.show('Relatório LGPD e ROPA exportado em JSON.');
+      void qc.invalidateQueries({ queryKey: ['lgpd-overview'] });
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao exportar dados da conta.'),
   });
 
   const [currPass, setCurrPass] = useState('');
@@ -276,6 +308,9 @@ export function MorePage() {
         <button type="button" className={`tab ${section === 'perfil' ? 'active' : ''}`} onClick={() => setSection('perfil')}>
           Perfil e tema
         </button>
+        <button type="button" className={`tab ${section === 'lgpd' ? 'active' : ''}`} onClick={() => setSection('lgpd')}>
+          LGPD e privacidade
+        </button>
         <button type="button" className={`tab ${section === 'seguranca' ? 'active' : ''}`} onClick={() => setSection('seguranca')}>
           Segurança e sessões
         </button>
@@ -283,7 +318,7 @@ export function MorePage() {
           Referências (55)
         </button>
         <button type="button" className={`tab ${section === 'sobre' ? 'active' : ''}`} onClick={() => setSection('sobre')}>
-          Sobre, LGPD e licenças
+          Sobre e créditos
         </button>
       </div>
 
@@ -442,6 +477,178 @@ export function MorePage() {
           </div>
 
           <PWAInstallButton variant="card" />
+        </div>
+      )}
+
+      {section === 'lgpd' && (
+        <div className="stack">
+          <div className="card stack">
+            <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <div className="card-title" style={{ margin: 0 }}>
+                  Conformidade LGPD do consultório
+                </div>
+                <p className="muted small" style={{ margin: '4px 0 0' }}>
+                  Papel: você é <strong>Controlador(a)</strong> dos prontuários · NutriVínculo atua como{' '}
+                  <strong>Operador</strong> (Art. 39).
+                </p>
+              </div>
+              {lgpdOverviewQuery.data && (
+                <span
+                  className={`lgpd-status-text ${
+                    lgpdOverviewQuery.data.account.acceptedLatest ? 'lgpd-status-ok' : 'lgpd-status-warn'
+                  }`}
+                >
+                  {lgpdOverviewQuery.data.account.acceptedLatest ? 'Documentos vigentes aceitos' : 'Aceite pendente'}
+                </span>
+              )}
+            </div>
+
+            {lgpdOverviewQuery.isLoading ? (
+              <div className="muted small">Carregando painel LGPD…</div>
+            ) : lgpdOverviewQuery.data ? (
+              <>
+                <div className="grid-2 small">
+                  <div>
+                    <strong>Política de Privacidade:</strong>{' '}
+                    <span className="mono">
+                      {lgpdOverviewQuery.data.account.privacy_policy_version ?? 'Não registrada'}
+                    </span>{' '}
+                    (vigente: <span className="mono">{lgpdOverviewQuery.data.policy.privacyPolicyVersion}</span>)
+                  </div>
+                  <div>
+                    <strong>Termos e DPA:</strong>{' '}
+                    <span className="mono">{lgpdOverviewQuery.data.account.terms_version ?? 'Não registrado'}</span>{' '}
+                    (vigente: <span className="mono">{lgpdOverviewQuery.data.policy.termsVersion}</span>)
+                  </div>
+                  <div>
+                    <strong>Encarregado (DPO):</strong> {lgpdOverviewQuery.data.policy.dpoName}
+                  </div>
+                  <div>
+                    <strong>Canal DPO:</strong>{' '}
+                    <a href={`mailto:${lgpdOverviewQuery.data.policy.dpoEmail}`}>
+                      {lgpdOverviewQuery.data.policy.dpoEmail}
+                    </a>
+                  </div>
+                </div>
+
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {!lgpdOverviewQuery.data.account.acceptedLatest && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => acceptLegalMutation.mutate()}
+                      disabled={acceptLegalMutation.isPending}
+                    >
+                      {acceptLegalMutation.isPending
+                        ? 'Registrando…'
+                        : 'Aceitar Política e DPA vigentes'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() => exportMyDataMutation.mutate()}
+                    disabled={exportMyDataMutation.isPending}
+                  >
+                    <IoCloudDownloadOutline size={16} />
+                    <span>
+                      {exportMyDataMutation.isPending
+                        ? 'Gerando JSON…'
+                        : 'Exportar meus dados e ROPA (JSON)'}
+                    </span>
+                  </button>
+                  <Link to="/privacidade" className="btn btn-outline btn-sm">
+                    Política e Canal DSAR
+                  </Link>
+                  <Link to="/termos" className="btn btn-outline btn-sm">
+                    Termos e DPA
+                  </Link>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={openCookiePreferences}>
+                    Preferências de cookies
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          {lgpdOverviewQuery.data && (
+            <>
+              <div className="card stack">
+                <div className="card-title" style={{ margin: 0 }}>
+                  ROPA — Registro das Operações de Tratamento (Art. 37)
+                </div>
+                <p className="muted small" style={{ margin: 0 }}>
+                  Inventário automático do seu banco SQLite isolado. Prazo legal de referência para prontuários:{' '}
+                  <strong className="mono">{lgpdOverviewQuery.data.policy.retentionYears} anos</strong> (Lei
+                  13.787/2018 / CFN).
+                </p>
+
+                <div className="lgpd-kpi-grid">
+                  <div className="lgpd-kpi-box">
+                    <div className="overline">Pacientes</div>
+                    <div className="lgpd-kpi-num tabular">{lgpdOverviewQuery.data.ropa.totalPatients}</div>
+                    <div className="small muted">
+                      {lgpdOverviewQuery.data.ropa.activeConsents} regular(es) ·{' '}
+                      {lgpdOverviewQuery.data.ropa.pendingConsents} pendente(s)
+                    </div>
+                  </div>
+                  <div className="lgpd-kpi-box">
+                    <div className="overline">Menores (Art. 14)</div>
+                    <div className="lgpd-kpi-num tabular">{lgpdOverviewQuery.data.ropa.minorsCount}</div>
+                    <div className="small muted">
+                      {lgpdOverviewQuery.data.ropa.minorsPendingGuardian > 0
+                        ? `${lgpdOverviewQuery.data.ropa.minorsPendingGuardian} sem responsável registrado`
+                        : 'Todos com responsável'}
+                    </div>
+                  </div>
+                  <div className="lgpd-kpi-box">
+                    <div className="overline">Registros clínicos</div>
+                    <div className="lgpd-kpi-num tabular">{lgpdOverviewQuery.data.ropa.totalConsultations}</div>
+                    <div className="small muted">
+                      {lgpdOverviewQuery.data.ropa.totalMealPlans} planos ·{' '}
+                      {lgpdOverviewQuery.data.ropa.totalAttachments} anexo(s)
+                    </div>
+                  </div>
+                  <div className="lgpd-kpi-box">
+                    <div className="overline">Último backup cifrado</div>
+                    <div className="lgpd-kpi-num tabular" style={{ fontSize: 15 }}>
+                      {lgpdOverviewQuery.data.lastBackupAt
+                        ? formatDateTimeBr(lgpdOverviewQuery.data.lastBackupAt)
+                        : 'Nunca'}
+                    </div>
+                    <div className="small muted">
+                      <Link to="/backup">Gerenciar backup AES-256 →</Link>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card stack">
+                <div className="card-title" style={{ margin: 0 }}>
+                  Trilha de auditoria clínica (sem exposição de PII)
+                </div>
+                {lgpdOverviewQuery.data.recentLogs.length === 0 ? (
+                  <div className="muted small">
+                    Eventos relevantes (cadastro, revelação de CPF, consentimentos, exportações e backups) aparecem
+                    aqui automaticamente.
+                  </div>
+                ) : (
+                  <div className="stack" style={{ gap: 8 }}>
+                    {lgpdOverviewQuery.data.recentLogs.slice(0, 20).map((log) => (
+                      <div key={log.id} className="lgpd-audit-row">
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 13 }}>{log.summary}</div>
+                          <div className="subtle small mono">{log.action}</div>
+                        </div>
+                        <div className="muted small mono">{formatDateTimeBr(log.created_at)}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -610,11 +817,11 @@ export function MorePage() {
       {section === 'sobre' && (
         <div className="stack">
           <div className="card stack">
-            <div className="card-title">NutriVínculo — Versão Web</div>
+            <div className="card-title">NutriVínculo — Plataforma Clínica Web</div>
             <p style={{ margin: 0 }}>
-              Software livre (GPL-3.0-or-later) de apoio clínico para nutricionistas brasileiros. Reaproveita
-              diretamente as 55 calculadoras auditadas, a tabela TACO 4ª edição (597 alimentos), as curvas oficiais da
-              OMS e o mesmo esquema SQLite do aplicativo móvel.
+              Plataforma SaaS proprietária de apoio clínico para nutricionistas brasileiros. Reúne 55 calculadoras
+              clínicas auditadas, a tabela TACO 4ª edição (597 alimentos), as curvas oficiais da OMS e prontuário
+              eletrônico com banco isolado por consultório.
             </p>
             <div className="callout callout-info">
               <strong>Aviso clínico:</strong> As calculadoras apoiam a decisão do nutricionista e não substituem a
@@ -625,35 +832,60 @@ export function MorePage() {
           <div className="card stack">
             <div className="card-title">Privacidade e LGPD</div>
             <p className="small" style={{ margin: 0 }}>
-              Nesta versão web com Node.js e SQLite, cada conta possui seu próprio arquivo SQLite isolado no servidor.
-              Senhas são protegidas com scrypt e sessões usam cookies HttpOnly. O nutricionista é o controlador dos
-              dados dos seus pacientes, podendo exportar tudo em backup cifrado (AES-256-GCM) ou excluir a conta e o
-              banco integralmente a qualquer momento.
+              Cada consultório possui seu próprio banco de dados SQLite isolado no servidor. Senhas são protegidas com
+              scrypt e sessões usam cookies HttpOnly. O nutricionista é o controlador dos dados dos seus pacientes,
+              podendo exportar tudo em backup cifrado (AES-256-GCM) ou excluir a conta e o banco integralmente a
+              qualquer momento.
             </p>
           </div>
 
           <div className="card stack">
             <div className="card-title">Novidades (Changelog)</div>
-            {(changelog as { version: string; date?: string; items?: string[] }[]).slice(0, 5).map((rel, i) => (
-              <div key={i}>
-                <strong>
-                  v{rel.version} {rel.date ? `(${rel.date})` : ''}
-                </strong>
-                {rel.items && (
-                  <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 20 }}>
-                    {rel.items.map((item, j) => (
-                      <li key={j}>{item}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ))}
+            {(
+              changelog as {
+                version: string;
+                date?: string;
+                summary?: string;
+                items?: string[];
+                changes?: { kind: string; items: string[] }[];
+              }[]
+            )
+              .slice(0, 5)
+              .map((rel, i) => {
+                const flatItems =
+                  rel.items ?? (rel.changes ? rel.changes.flatMap((group) => group.items) : []);
+                return (
+                  <div key={i} className="stack" style={{ gap: 4 }}>
+                    <div>
+                      <strong>
+                        v{rel.version} {rel.date ? `(${rel.date})` : ''}
+                      </strong>
+                      {rel.summary ? <span className="muted small"> — {rel.summary}</span> : null}
+                    </div>
+                    {flatItems.length > 0 && (
+                      <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+                        {flatItems.map((item, j) => (
+                          <li key={j}>{item}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
           </div>
 
           <div className="card stack">
-            <div className="card-title">Licenças de código aberto ({(licenses as unknown[]).length} pacotes)</div>
+            <div className="card-title">Propriedade intelectual e créditos de terceiros</div>
+            <p className="small" style={{ margin: 0 }}>
+              <strong>© {new Date().getFullYear()} NutriVínculo. Todos os direitos reservados.</strong> O NutriVínculo é
+              um software proprietário e comercial (não open source). É proibida a cópia, redistribuição,
+              sublicenciamento, modificação ou engenharia reversa sem autorização expressa do titular. Consulte os{' '}
+              <Link to="/termos">Termos de Uso e DPA</Link> para detalhes da licença de uso.
+            </p>
             <p className="muted small" style={{ margin: 0 }}>
-              NutriVínculo é distribuído sob licença GNU GPL v3.0 ou posterior.
+              Esta plataforma incorpora componentes de software de terceiros ({(licenses as unknown[]).length} pacotes)
+              e referências científicas públicas (Tabela TACO 4ª edição — NEPA/UNICAMP e padrões de crescimento da OMS),
+              cujos respectivos direitos autorais pertencem aos seus autores originais.
             </p>
           </div>
         </div>

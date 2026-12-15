@@ -1,31 +1,27 @@
-# Segurança
+# Política de Segurança — NutriVínculo
 
-O OpenNutri BR guarda dados de saúde, que são dados pessoais sensíveis. Falhas de segurança são tratadas com prioridade.
+O **NutriVínculo** trata dados sensíveis de saúde sob a LGPD (Lei nº 13.709/2018). Falhas de segurança são tratadas com prioridade máxima pela equipe responsável pela plataforma.
 
-## Como relatar uma falha
+## Como relatar uma vulnerabilidade
 
-**Não abra uma issue pública.** Use o relato privado do GitHub: na aba **Security** do repositório, toque em **Report a vulnerability** ([link direto](https://github.com/fanti1/open-nutri-br/security/advisories/new)). No app, o caminho é **Mais → Sobre o OpenNutri BR → Falha de segurança**.
+**Não divulgue vulnerabilidades publicamente.** Envie o relato de forma confidencial para o canal do Encarregado de Dados / Segurança:
 
-Conte, se puder:
+- **E-mail:** `privacidade@nutrivinculo.com.br`
+- **Portal LGPD / DSAR:** `https://nutri-vinculo.discloud.dev/privacidade`
 
-- a versão do app e o sistema (Android, iOS ou navegador);
-- o que a falha permite (ex.: ver fichas sem o PIN, abrir um backup sem a senha);
-- os passos para reproduzir, com dados inventados.
+Inclua, sempre que possível:
 
-O relato fica visível só para quem mantém o projeto. A correção sai numa versão nova, com crédito a quem relatou (se quiser), e os detalhes da falha só são publicados depois que houver versão corrigida.
+- a URL ou tela afetada, navegador e sistema operacional;
+- o impacto observado (ex.: quebra de isolamento entre contas, bypass de autenticação ou falha na cifra de backup);
+- os passos para reproduzir utilizando apenas **dados fictícios** (nunca envie dados reais de pacientes).
 
-## Escopo
+## Escopo prioritário
 
-Interessa especialmente:
+- **Isolamento multi-tenant:** qualquer acesso indevido entre bancos SQLite isolados de consultórios distintos.
+- **Autenticação, sessões e CSRF:** falhas em `scrypt`, cookies `HttpOnly`, OAuth 2.0 Google ou proteção CSRF.
+- **Backup cifrado:** vulnerabilidades na criptografia AES-256-GCM / PBKDF2-SHA256 ou na validação de arquivos na restauração.
+- **Privacidade e LGPD:** vazamento de dados pessoais sensíveis, registros de auditoria ou painel administrativo.
 
-- **Bloqueio do app**: contornar o PIN ou a biometria, ou ver o conteúdo das telas enquanto o app está bloqueado.
-- **Backup com senha**: abrir, alterar sem detecção ou enfraquecer a cifra (AES-256-GCM com chave PBKDF2-SHA256).
-- **Restauração**: um arquivo de backup adulterado que apague ou corrompa dados, injete SQL ou trave o app.
-- **Saída de dados**: qualquer requisição de rede feita pelo app, ou dado de paciente que vá parar no relato de problema.
-- **Backend de referência** (`backend/`), se for hospedado: autenticação, exportação e exclusão de conta.
+## Propriedade
 
-Fora do escopo: aparelho com root ou jailbreak, acesso físico ao aparelho desbloqueado com o app aberto, e a falta de cifra do banco local, que é uma limitação conhecida e documentada em [docs/PRIVACIDADE.md](docs/PRIVACIDADE.md).
-
-## Versões com suporte
-
-Só a versão mais recente recebe correções de segurança. Veja as versões em [CHANGELOG.md](CHANGELOG.md).
+Copyright © 2026 NutriVínculo. Todos os direitos reservados.

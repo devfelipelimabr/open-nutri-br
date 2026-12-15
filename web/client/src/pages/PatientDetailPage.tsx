@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   IoAddOutline,
   IoArrowBackOutline,
@@ -7,8 +7,11 @@ import {
   IoCalculatorOutline,
   IoCreateOutline,
   IoDownloadOutline,
+  IoEyeOffOutline,
+  IoEyeOutline,
   IoPrintOutline,
   IoRestaurantOutline,
+  IoShieldCheckmarkOutline,
   IoTrashOutline,
 } from 'react-icons/io5';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -25,11 +28,19 @@ import {
   initials,
 } from '@mobile/lib/format';
 import { EmptyState, EvolutionChart, Modal, toast } from '../components/ui';
-import { api, ApiError } from '../lib/api';
-import { useSettings } from '../lib/auth';
-import { printHtmlDocument } from '../lib/print';
+import { api, ApiError, type ConsentStatus, type LegalBasis } from '../lib/api';
+import { useAuth, useSettings } from '../lib/auth';
+import {
+  buildPatientTcleHtml,
+  CONSENT_STATUS_LABELS,
+  formatDateTimeBr,
+  isMinorBirthDate,
+  LEGAL_BASIS_OPTIONS,
+  maskCpf,
+} from '../lib/lgpdHelpers';
+import { downloadTextFile, printHtmlDocument } from '../lib/print';
 
-type Tab = 'resumo' | 'atendimentos' | 'calculos' | 'planos' | 'anexos';
+type Tab = 'resumo' | 'atendimentos' | 'calculos' | 'planos' | 'anexos' | 'lgpd';
 
 const MEASURES: { key: MeasurementField; label: string; unit: string }[] = [
   { key: 'weight_kg', label: 'Peso', unit: 'kg' },
@@ -55,12 +66,24 @@ export function PatientDetailPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { user, lgpd: authLgpd } = useAuth();
   const { data: settingsData } = useSettings();
 
   const [tab, setTab] = useState<Tab>('resumo');
   const [measureField, setMeasureField] = useState<MeasurementField>('weight_kg');
   const [editModal, setEditModal] = useState(false);
   const [consultModal, setConsultModal] = useState<Consultation | 'new' | null>(null);
+  const [cpfRevealed, setCpfRevealed] = useState(false);
+  const [anonymizeModal, setAnonymizeModal] = useState(false);
+  const [anonymizeConfirmText, setAnonymizeConfirmText] = useState('');
+
+  // LGPD consent form state
+  const [legalBasis, setLegalBasis] = useState<LegalBasis>('tutela_saude');
+  const [consentStatus, setConsentStatus] = useState<ConsentStatus>('ativo');
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianCpf, setGuardianCpf] = useState('');
+  const [consentPurpose, setConsentPurpose] = useState('');
+  const [consentNotes, setConsentNotes] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['patient', id],
@@ -97,6 +120,35 @@ export function PatientDetailPage() {
     queryFn: () => api.listAttachments(id),
     enabled: !!id && tab === 'anexos',
   });
+
+  const { data: lgpdConsentData, isLoading: lgpdLoading } = useQuery({
+    queryKey: ['patient-lgpd', id],
+    queryFn: () => api.getPatientConsent(id),
+    enabled: !!id && tab === 'lgpd',
+  });
+
+  useEffect(() => {
+    setCpfRevealed(false);
+  }, [id]);
+
+  useEffect(() => {
+    const c = lgpdConsentData?.consent;
+    if (c) {
+      setLegalBasis(c.legal_basis);
+      setConsentStatus(c.status);
+      setGuardianName(c.guardian_name ?? '');
+      setGuardianCpf(c.guardian_cpf ?? '');
+      setConsentPurpose(c.purpose ?? '');
+      setConsentNotes(c.notes ?? '');
+    } else if (lgpdConsentData) {
+      setLegalBasis('tutela_saude');
+      setConsentStatus(lgpdConsentData.isMinor ? 'pendente' : 'ativo');
+      setGuardianName('');
+      setGuardianCpf('');
+      setConsentPurpose('');
+      setConsentNotes('');
+    }
+  }, [lgpdConsentData]);
 
   // Patient edit state
   const [pName, setPName] = useState('');
@@ -277,6 +329,88 @@ export function PatientDetailPage() {
     e.target.value = '';
   };
 
+  const saveConsentMutation = useMutation({
+    mutationFn: () =>
+      api.savePatientConsent(id, {
+        legal_basis: legalBasis,
+        status: consentStatus,
+        guardian_name: guardianName.trim() || null,
+        guardian_cpf: guardianCpf.trim() || null,
+        purpose: consentPurpose.trim() || null,
+        notes: consentNotes.trim() || null,
+      }),
+    onSuccess: () => {
+      toast.show('Registro LGPD do paciente salvo.');
+      void qc.invalidateQueries({ queryKey: ['patient-lgpd', id] });
+      void qc.invalidateQueries({ queryKey: ['lgpd-overview'] });
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Não foi possível salvar a base legal.'),
+  });
+
+  const exportPatientDossier = useMutation({
+    mutationFn: () => api.exportPatientLgpd(id),
+    onSuccess: (res) => {
+      const safeName = (data?.patient.name ?? 'paciente')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      downloadTextFile(
+        `portabilidade-lgpd-${safeName || id.slice(0, 8)}.json`,
+        JSON.stringify(res.dossier, null, 2),
+      );
+      toast.show('Pacote de portabilidade (JSON) gerado com sucesso.');
+      void qc.invalidateQueries({ queryKey: ['patient-lgpd', id] });
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao exportar dados do titular.'),
+  });
+
+  const anonymizeMutation = useMutation({
+    mutationFn: () => api.anonymizePatientLgpd(id),
+    onSuccess: (res) => {
+      toast.show(
+        `Paciente anonimizado (${res.anonymizedName}). ${res.deletedAttachments} anexo(s) removido(s).`,
+      );
+      setAnonymizeModal(false);
+      setAnonymizeConfirmText('');
+      setCpfRevealed(false);
+      void qc.invalidateQueries({ queryKey: ['patient', id] });
+      void qc.invalidateQueries({ queryKey: ['patient-lgpd', id] });
+      void qc.invalidateQueries({ queryKey: ['patients'] });
+      void qc.invalidateQueries({ queryKey: ['attachments', id] });
+      void qc.invalidateQueries({ queryKey: ['lgpd-overview'] });
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao anonimizar paciente.'),
+  });
+
+  const handleToggleCpf = async () => {
+    if (cpfRevealed) {
+      setCpfRevealed(false);
+      return;
+    }
+    try {
+      await api.revealPatientCpf(id);
+      setCpfRevealed(true);
+      void qc.invalidateQueries({ queryKey: ['patient-lgpd', id] });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : 'Não foi possível registrar o acesso ao CPF.');
+    }
+  };
+
+  const handlePrintTcle = () => {
+    if (!data) return;
+    const prof = settingsData?.settings.profile;
+    const html = buildPatientTcleHtml({
+      patient: data.patient,
+      consent: lgpdConsentData?.consent ?? null,
+      professionalName: prof?.name || user?.name || 'Nutricionista',
+      professionalCrn: prof?.crn_number ? `${prof.crn_number}${prof.crn_state ? ` / ${prof.crn_state}` : ''}` : null,
+      clinicName: user?.clinic_name || null,
+      dpoEmail: authLgpd?.dpoEmail || null,
+      retentionYears: authLgpd?.retentionYears ?? 20,
+    });
+    printHtmlDocument(html);
+  };
+
   const handlePrintPdf = () => {
     if (!data) return;
     const html = buildPatientReportHtml({
@@ -384,6 +518,9 @@ export function PatientDetailPage() {
         <button type="button" className={`tab ${tab === 'anexos' ? 'active' : ''}`} onClick={() => setTab('anexos')}>
           Anexos ({counts.attachments})
         </button>
+        <button type="button" className={`tab ${tab === 'lgpd' ? 'active' : ''}`} onClick={() => setTab('lgpd')}>
+          Privacidade e LGPD
+        </button>
       </div>
 
       {/* ── RESUMO ─────────────────────────────────────────────────────── */}
@@ -440,8 +577,24 @@ export function PatientDetailPage() {
               <div>
                 <strong>E-mail:</strong> {patient.email || '—'}
               </div>
-              <div>
-                <strong>CPF:</strong> {patient.cpf || '—'}
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <span>
+                  <strong>CPF:</strong>{' '}
+                  <span className="tabular">
+                    {patient.cpf ? (cpfRevealed ? patient.cpf : maskCpf(patient.cpf)) : '—'}
+                  </span>
+                </span>
+                {patient.cpf && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={handleToggleCpf}
+                    style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }}
+                  >
+                    {cpfRevealed ? <IoEyeOffOutline size={14} /> : <IoEyeOutline size={14} />}
+                    <span>{cpfRevealed ? 'Ocultar CPF' : 'Revelar CPF'}</span>
+                  </button>
+                )}
               </div>
               <div>
                 <strong>Cadastro:</strong> {formatDate(patient.created_at)}
@@ -671,6 +824,260 @@ export function PatientDetailPage() {
           )}
         </div>
       )}
+
+      {/* ── PRIVACIDADE E LGPD ─────────────────────────────────────────── */}
+      {tab === 'lgpd' && (
+        <div className="stack">
+          {isMinorBirthDate(patient.birth_date) && (
+            <div className="callout callout-warning" role="note">
+              <div>
+                <strong>Art. 14 da LGPD — Paciente menor de 18 anos:</strong> o tratamento de dados sensíveis de saúde
+                de crianças e adolescentes exige consentimento específico e em destaque de pelo menos um dos pais ou do
+                responsável legal.
+              </div>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              saveConsentMutation.mutate();
+            }}
+            className="card stack"
+          >
+            <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <div className="card-title" style={{ margin: 0 }}>
+                  Base legal e consentimento do titular
+                </div>
+                <div className="muted small">
+                  Versão do termo clínico: <span className="mono">{lgpdConsentData?.termVersion ?? '2026-04-tcle-v1'}</span>
+                  {lgpdConsentData?.consent?.updated_at
+                    ? ` · Atualizado em ${formatDateTimeBr(lgpdConsentData.consent.updated_at)}`
+                    : ' · Ainda não formalizado'}
+                </div>
+              </div>
+              {lgpdConsentData?.consent && (
+                <span
+                  className={`lgpd-status-text ${
+                    lgpdConsentData.consent.status === 'ativo'
+                      ? 'lgpd-status-ok'
+                      : lgpdConsentData.consent.status === 'revogado'
+                        ? 'lgpd-status-danger'
+                        : 'lgpd-status-warn'
+                  }`}
+                >
+                  {CONSENT_STATUS_LABELS[lgpdConsentData.consent.status]}
+                </span>
+              )}
+            </div>
+
+            {lgpdLoading ? (
+              <div className="muted small">Carregando registro LGPD…</div>
+            ) : (
+              <>
+                <div className="grid-2">
+                  <div className="field">
+                    <label htmlFor="lgpd-basis">Base legal principal (Art. 7º / Art. 11)</label>
+                    <select
+                      id="lgpd-basis"
+                      className="select"
+                      value={legalBasis}
+                      onChange={(e) => setLegalBasis(e.target.value as LegalBasis)}
+                    >
+                      {LEGAL_BASIS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="lgpd-status">Status do termo / ciência</label>
+                    <select
+                      id="lgpd-status"
+                      className="select"
+                      value={consentStatus}
+                      onChange={(e) => setConsentStatus(e.target.value as ConsentStatus)}
+                    >
+                      <option value="ativo">Regular / Ativo</option>
+                      <option value="pendente">Pendente de coleta</option>
+                      <option value="revogado">Revogado pelo titular</option>
+                    </select>
+                  </div>
+                </div>
+
+                {isMinorBirthDate(patient.birth_date) && (
+                  <div className="grid-2">
+                    <div className="field">
+                      <label htmlFor="lgpd-guardian-name">Nome do responsável legal *</label>
+                      <input
+                        id="lgpd-guardian-name"
+                        className="input"
+                        required={consentStatus === 'ativo'}
+                        value={guardianName}
+                        onChange={(e) => setGuardianName(e.target.value)}
+                        placeholder="Pai, mãe ou responsável legal"
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="lgpd-guardian-cpf">CPF do responsável (opcional)</label>
+                      <input
+                        id="lgpd-guardian-cpf"
+                        className="input"
+                        value={guardianCpf}
+                        onChange={(e) => setGuardianCpf(e.target.value)}
+                        placeholder="000.000.000-00"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="field">
+                  <label htmlFor="lgpd-purpose">Finalidade clínica informada ao paciente</label>
+                  <input
+                    id="lgpd-purpose"
+                    className="input"
+                    value={consentPurpose}
+                    onChange={(e) => setConsentPurpose(e.target.value)}
+                    placeholder="Avaliação antropométrica, plano alimentar e acompanhamento nutricional"
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="lgpd-notes">Observações de privacidade (ex.: data de assinatura física do TCLE)</label>
+                  <textarea
+                    id="lgpd-notes"
+                    className="textarea"
+                    rows={2}
+                    value={consentNotes}
+                    onChange={(e) => setConsentNotes(e.target.value)}
+                    placeholder="Ex.: TCLE assinado presencialmente na primeira consulta."
+                  />
+                </div>
+
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={saveConsentMutation.isPending}>
+                    <IoShieldCheckmarkOutline size={16} />
+                    <span>{saveConsentMutation.isPending ? 'Salvando…' : 'Salvar registro LGPD'}</span>
+                  </button>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={handlePrintTcle}>
+                    <IoPrintOutline size={16} />
+                    <span>Imprimir TCLE (LGPD)</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
+
+          <div className="card stack">
+            <div className="card-title" style={{ margin: 0 }}>
+              Direitos do titular (Art. 18 da LGPD)
+            </div>
+            <p className="muted small" style={{ margin: 0 }}>
+              Atenda solicitações de portabilidade ou anonimização diretamente a partir do prontuário. A anonimização
+              remove nome, CPF, telefone, e-mail, observações e anexos de forma irreversível, preservando apenas a
+              série antropométrica desidentificada (Art. 12).
+            </p>
+            <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={() => exportPatientDossier.mutate()}
+                disabled={exportPatientDossier.isPending}
+              >
+                <IoDownloadOutline size={16} />
+                <span>
+                  {exportPatientDossier.isPending ? 'Exportando…' : 'Exportar dados do titular (JSON)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-soft btn-sm"
+                onClick={() => {
+                  setAnonymizeConfirmText('');
+                  setAnonymizeModal(true);
+                }}
+              >
+                <IoTrashOutline size={15} />
+                <span>Anonimizar dados pessoais</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="card stack">
+            <div className="card-title" style={{ margin: 0 }}>
+              Trilha de auditoria deste prontuário
+            </div>
+            {(lgpdConsentData?.logs ?? []).length === 0 ? (
+              <div className="muted small">Nenhum evento LGPD registrado ainda para este paciente.</div>
+            ) : (
+              <div className="stack" style={{ gap: 8 }}>
+                {lgpdConsentData!.logs.map((log) => (
+                  <div key={log.id} className="lgpd-audit-row">
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13 }}>{log.summary}</div>
+                      <div className="subtle small mono">{log.action}</div>
+                    </div>
+                    <div className="muted small mono">{formatDateTimeBr(log.created_at)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirmação de Anonimização Irreversível (Art. 12 e Art. 18, IV) */}
+      <Modal
+        open={anonymizeModal}
+        title="Anonimizar dados pessoais do paciente"
+        onClose={() => setAnonymizeModal(false)}
+      >
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (anonymizeConfirmText.trim().toUpperCase() !== 'ANONIMIZAR') return;
+            anonymizeMutation.mutate();
+          }}
+          className="stack"
+        >
+          <div className="callout callout-danger small">
+            <div>
+              <strong>Ação irreversível (Art. 12 e Art. 18, IV da LGPD):</strong> o nome de{' '}
+              <strong>{patient.name}</strong> será substituído por um código anônimo; CPF, telefone, e-mail,
+              observações textuais e arquivos anexados serão apagados permanentemente. Apenas medidas numéricas e
+              cálculos ficam mantidos sem vínculo civil.
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="anon-confirm">Digite ANONIMIZAR para confirmar</label>
+            <input
+              id="anon-confirm"
+              className="input"
+              required
+              value={anonymizeConfirmText}
+              onChange={(e) => setAnonymizeConfirmText(e.target.value)}
+              placeholder="ANONIMIZAR"
+            />
+          </div>
+          <div className="row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-outline" onClick={() => setAnonymizeModal(false)}>
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="btn btn-danger"
+              disabled={
+                anonymizeMutation.isPending || anonymizeConfirmText.trim().toUpperCase() !== 'ANONIMIZAR'
+              }
+            >
+              {anonymizeMutation.isPending ? 'Anonimizando…' : 'Confirmar anonimização'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Modal: Editar paciente */}
       <Modal open={editModal} title="Editar paciente" onClose={() => setEditModal(false)}>

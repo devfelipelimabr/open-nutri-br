@@ -1,7 +1,7 @@
 {
-  "name": "opennutri-br-web",
+  "name": "nutrivinculo-web",
   "version": "1.0.0",
-  "description": "OpenNutri BR na web: servidor Node.js + SQLite e interface React.",
+  "description": "NutriVínculo SaaS Web: plataforma clínica proprietária em Node.js + SQLite e React.",
   "scripts": {
     "dev": "concurrently -k -n api,web -c green,cyan \"npm:dev:server\" \"npm:dev:client\"",
     "dev:aistudio": "PORT=3000 tsx server/index.ts",
@@ -49,7 +49,7 @@
     "esbuild@0.28.2": true
   },
   "private": true,
-  "license": "GPL-3.0-or-later",
+  "license": "UNLICENSED",
   "engines": {
     "node": ">=20"
   }

@@ -8,8 +8,10 @@ import {
   ApiError,
   type AdminTenantItem,
   type ClinicInquiryItem,
+  type DsarStatus,
   type InquiryStatus,
   type PlanTier,
+  type PrivacyRequestItem,
 } from '../lib/api';
 import {
   formatBytes,
@@ -23,9 +25,10 @@ import {
   summarizeUserAgent,
 } from '../lib/adminFormat';
 import { useAuth } from '../lib/auth';
+import { DSAR_STATUS_LABELS, dsarTypeLabel, formatDsarDeadline } from '../lib/lgpdHelpers';
 import { normalizeRootDomain } from '../lib/tenantContext';
 
-type AdminTab = 'overview' | 'tenants' | 'inquiries' | 'sessions' | 'settings';
+type AdminTab = 'overview' | 'tenants' | 'inquiries' | 'sessions' | 'lgpd' | 'settings';
 
 export function AdminPage() {
   const { user, baseDomain, refresh: refreshAuth } = useAuth();
@@ -49,6 +52,14 @@ export function AdminPage() {
   const [allowRegistration, setAllowRegistration] = useState(true);
   const [defaultPlan, setDefaultPlan] = useState<PlanTier>('autonomo');
   const [maintenanceNotice, setMaintenanceNotice] = useState('');
+
+  // LGPD governance form state
+  const [dpoName, setDpoName] = useState('');
+  const [dpoEmail, setDpoEmail] = useState('');
+  const [privacyPolicyVersion, setPrivacyPolicyVersion] = useState('');
+  const [termsVersion, setTermsVersion] = useState('');
+  const [retentionYears, setRetentionYears] = useState('20');
+  const [dsarDraftNotes, setDsarDraftNotes] = useState<Record<string, string>>({});
 
   const isAdmin = Boolean(user?.is_admin);
 
@@ -94,6 +105,13 @@ export function AdminPage() {
     staleTime: 10_000,
   });
 
+  const lgpdQuery = useQuery({
+    queryKey: ['admin', 'lgpd'],
+    queryFn: api.adminLgpdOverview,
+    enabled: isAdmin && tab === 'lgpd',
+    staleTime: 10_000,
+  });
+
   useEffect(() => {
     if (settingsQuery.data?.settings) {
       setAllowRegistration(settingsQuery.data.settings.allowRegistration);
@@ -101,6 +119,16 @@ export function AdminPage() {
       setMaintenanceNotice(settingsQuery.data.settings.maintenanceNotice);
     }
   }, [settingsQuery.data]);
+
+  useEffect(() => {
+    if (lgpdQuery.data?.settings) {
+      setDpoName(lgpdQuery.data.settings.dpoName);
+      setDpoEmail(lgpdQuery.data.settings.dpoEmail);
+      setPrivacyPolicyVersion(lgpdQuery.data.settings.privacyPolicyVersion);
+      setTermsVersion(lgpdQuery.data.settings.termsVersion);
+      setRetentionYears(String(lgpdQuery.data.settings.retentionYears));
+    }
+  }, [lgpdQuery.data?.settings]);
 
   const invalidateAdmin = async () => {
     await qc.invalidateQueries({ queryKey: ['admin'] });
@@ -137,6 +165,32 @@ export function AdminPage() {
       await Promise.all([invalidateAdmin(), refreshAuth()]);
     },
     onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao salvar configurações.'),
+  });
+
+  const saveLgpdSettingsMutation = useMutation({
+    mutationFn: () =>
+      api.adminUpdateLgpdSettings({
+        dpoName: dpoName.trim(),
+        dpoEmail: dpoEmail.trim(),
+        privacyPolicyVersion: privacyPolicyVersion.trim(),
+        termsVersion: termsVersion.trim(),
+        retentionYears: Number(retentionYears) || 20,
+      }),
+    onSuccess: async () => {
+      toast.show('Parâmetros LGPD e DPO atualizados.');
+      await Promise.all([invalidateAdmin(), refreshAuth()]);
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao salvar configurações LGPD.'),
+  });
+
+  const updateDsarMutation = useMutation({
+    mutationFn: ({ id, status, responseNote }: { id: string; status?: DsarStatus; responseNote?: string | null }) =>
+      api.adminUpdateLgpdRequest(id, { status, responseNote }),
+    onSuccess: async () => {
+      toast.show('Solicitação LGPD atualizada.');
+      await invalidateAdmin();
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Erro ao atualizar protocolo LGPD.'),
   });
 
   if (!isAdmin) {
@@ -259,6 +313,18 @@ export function AdminPage() {
           onClick={() => setTab('sessions')}
         >
           Sessões ativas{overview ? ` (${overview.kpis.activeSessions})` : ''}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'lgpd'}
+          className={`adm-tab ${tab === 'lgpd' ? 'active' : ''}`}
+          onClick={() => setTab('lgpd')}
+        >
+          Privacidade e LGPD
+          {lgpdQuery.data && lgpdQuery.data.metrics.openRequests > 0
+            ? ` (${lgpdQuery.data.metrics.openRequests})`
+            : ''}
         </button>
         <button
           type="button"
@@ -698,7 +764,238 @@ export function AdminPage() {
         </section>
       )}
 
-      {/* TAB 5: CONFIGURAÇÕES E AUDITORIA */}
+      {/* TAB 5: GOVERNANÇA LGPD (DPO & FILA DSAR) */}
+      {tab === 'lgpd' && (
+        <section className="adm-section" aria-label="Governança LGPD e atendimento a titulares">
+          {lgpdQuery.isLoading ? (
+            <div className="adm-empty">Carregando indicadores de privacidade…</div>
+          ) : lgpdQuery.isError ? (
+            <div className="callout callout-danger" role="alert">
+              {lgpdQuery.error instanceof ApiError
+                ? lgpdQuery.error.message
+                : 'Não foi possível carregar os dados LGPD.'}
+            </div>
+          ) : lgpdQuery.data ? (
+            <>
+              <div className="adm-kpi-grid">
+                <div className="adm-kpi-card">
+                  <div className="adm-kpi-label">Consultórios em dia (Política/DPA)</div>
+                  <div className="adm-kpi-value adm-mono">
+                    {lgpdQuery.data.metrics.acceptedCurrent}/{lgpdQuery.data.metrics.totalTenants}
+                  </div>
+                  <div className="adm-kpi-sub">
+                    {lgpdQuery.data.metrics.pendingAcceptance} conta(s) aguardando aceite vigente
+                  </div>
+                </div>
+                <div className="adm-kpi-card">
+                  <div className="adm-kpi-label">Protocolos DSAR em aberto</div>
+                  <div className="adm-kpi-value adm-mono">{lgpdQuery.data.metrics.openRequests}</div>
+                  <div className="adm-kpi-sub">
+                    Total recebido: {lgpdQuery.data.metrics.totalRequests} · Prazo Art. 19: 15 dias
+                  </div>
+                </div>
+                <div className="adm-kpi-card">
+                  <div className="adm-kpi-label">Protocolos em atraso</div>
+                  <div className="adm-kpi-value adm-mono">{lgpdQuery.data.metrics.overdueRequests}</div>
+                  <div className="adm-kpi-sub">
+                    {lgpdQuery.data.metrics.overdueRequests === 0 ? 'Dentro do SLA legal' : 'Ação prioritária do DPO'}
+                  </div>
+                </div>
+                <div className="adm-kpi-card">
+                  <div className="adm-kpi-label">Retenção clínica padrão</div>
+                  <div className="adm-kpi-value adm-mono">{lgpdQuery.data.settings.retentionYears} anos</div>
+                  <div className="adm-kpi-sub">Lei nº 13.787/2018 · CFN · Zero acesso a prontuários</div>
+                </div>
+              </div>
+
+              <div className="adm-settings-split">
+                <div className="adm-panel">
+                  <div className="adm-panel-head">
+                    <div>
+                      <h2 className="adm-panel-title">Encarregado (DPO) e versões legais</h2>
+                      <p className="adm-panel-sub">
+                        Exibidos publicamente em /privacidade e /termos. Alterar versões solicita novo aceite no painel.
+                      </p>
+                    </div>
+                  </div>
+                  <form
+                    onSubmit={(e: FormEvent) => {
+                      e.preventDefault();
+                      saveLgpdSettingsMutation.mutate();
+                    }}
+                    className="stack"
+                    style={{ gap: 14 }}
+                  >
+                    <div className="field">
+                      <label htmlFor="adm-dpo-name">Nome / Cargo do Encarregado (DPO)</label>
+                      <input
+                        id="adm-dpo-name"
+                        className="input"
+                        required
+                        value={dpoName}
+                        onChange={(e) => setDpoName(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="adm-dpo-email">E-mail oficial do DPO (Art. 41)</label>
+                      <input
+                        id="adm-dpo-email"
+                        className="input"
+                        type="email"
+                        required
+                        value={dpoEmail}
+                        onChange={(e) => setDpoEmail(e.target.value)}
+                      />
+                    </div>
+                    <div className="grid-2">
+                      <div className="field">
+                        <label htmlFor="adm-policy-ver">Versão da Política</label>
+                        <input
+                          id="adm-policy-ver"
+                          className="input"
+                          required
+                          value={privacyPolicyVersion}
+                          onChange={(e) => setPrivacyPolicyVersion(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="adm-terms-ver">Versão dos Termos/DPA</label>
+                        <input
+                          id="adm-terms-ver"
+                          className="input"
+                          required
+                          value={termsVersion}
+                          onChange={(e) => setTermsVersion(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="adm-retention">Retenção de referência (anos)</label>
+                      <input
+                        id="adm-retention"
+                        className="input"
+                        type="number"
+                        min={1}
+                        max={50}
+                        required
+                        value={retentionYears}
+                        onChange={(e) => setRetentionYears(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-sm"
+                        disabled={saveLgpdSettingsMutation.isPending}
+                      >
+                        {saveLgpdSettingsMutation.isPending ? 'Salvando…' : 'Salvar parâmetros LGPD'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                <div className="adm-panel">
+                  <div className="adm-panel-head">
+                    <div>
+                      <h2 className="adm-panel-title">Fila de solicitações de titulares (DSAR · Art. 18)</h2>
+                      <p className="adm-panel-sub">
+                        Pedidos enviados pelo canal público em /privacidade com prazo legal de 15 dias.
+                      </p>
+                    </div>
+                  </div>
+
+                  {lgpdQuery.data.requests.length === 0 ? (
+                    <div className="adm-empty">Nenhuma solicitação LGPD registrada até o momento.</div>
+                  ) : (
+                    <div className="stack" style={{ gap: 12 }}>
+                      {lgpdQuery.data.requests.map((reqItem: PrivacyRequestItem) => {
+                        const deadline = formatDsarDeadline(reqItem.due_at);
+                        const draftNote = dsarDraftNotes[reqItem.id] ?? reqItem.response_note ?? '';
+                        return (
+                          <div key={reqItem.id} className="lgpd-dsar-card">
+                            <div className="row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                              <div>
+                                <span className="mono" style={{ fontWeight: 800, fontSize: 13 }}>
+                                  {reqItem.protocol_code}
+                                </span>{' '}
+                                · <strong>{reqItem.requester_name}</strong>{' '}
+                                <span className="muted small">({reqItem.requester_email})</span>
+                              </div>
+                              <span
+                                className={`small mono ${
+                                  reqItem.status === 'concluido'
+                                    ? 'muted'
+                                    : deadline.overdue
+                                      ? 'lgpd-status-danger'
+                                      : 'lgpd-status-warn'
+                                }`}
+                              >
+                                {reqItem.status === 'concluido' ? 'Concluído' : `Prazo: ${deadline.text}`}
+                              </span>
+                            </div>
+
+                            <div className="small muted">
+                              {dsarTypeLabel(reqItem.request_type)} · Perfil: {reqItem.requester_role}
+                            </div>
+                            <p className="small" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+                              {reqItem.details}
+                            </p>
+
+                            <div className="lgpd-dsar-controls">
+                              <select
+                                className="input adm-inline-select"
+                                aria-label={`Status do protocolo ${reqItem.protocol_code}`}
+                                value={reqItem.status}
+                                disabled={updateDsarMutation.isPending}
+                                onChange={(e) =>
+                                  updateDsarMutation.mutate({
+                                    id: reqItem.id,
+                                    status: e.target.value as DsarStatus,
+                                  })
+                                }
+                              >
+                                {(Object.keys(DSAR_STATUS_LABELS) as DsarStatus[]).map((st) => (
+                                  <option key={st} value={st}>
+                                    {DSAR_STATUS_LABELS[st]}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                className="input"
+                                style={{ flex: 1, minWidth: 180 }}
+                                value={draftNote}
+                                onChange={(e) =>
+                                  setDsarDraftNotes((prev) => ({ ...prev, [reqItem.id]: e.target.value }))
+                                }
+                                placeholder="Nota de atendimento / justificativa legal…"
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                disabled={updateDsarMutation.isPending}
+                                onClick={() =>
+                                  updateDsarMutation.mutate({
+                                    id: reqItem.id,
+                                    responseNote: draftNote.trim() || null,
+                                  })
+                                }
+                              >
+                                Salvar nota
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : null}
+        </section>
+      )}
+
+      {/* TAB 6: CONFIGURAÇÕES E AUDITORIA */}
       {tab === 'settings' && (
         <section className="adm-section adm-settings-split" aria-label="Configurações globais e auditoria">
           <div className="adm-panel">

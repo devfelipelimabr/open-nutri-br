@@ -14,6 +14,19 @@ import {
   type PlanTier,
   type UserRole,
 } from '../lib/adminRules';
+import {
+  computeDsarDueDate,
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+  DEFAULT_RETENTION_YEARS,
+  generateProtocolCode,
+  isValidDsarRole,
+  isValidDsarStatus,
+  isValidDsarType,
+  type DsarRequesterRole,
+  type DsarRequestType,
+  type DsarStatus,
+} from '../lib/lgpdRules';
 import { normalizeSubdomain, validateSubdomain } from '../lib/tenant';
 import { SqliteFileDb } from './sqlite';
 
@@ -39,6 +52,45 @@ export interface User {
   status: AccountStatus;
   plan_tier: PlanTier;
   is_admin: boolean;
+  privacy_policy_version: string | null;
+  privacy_accepted_at: string | null;
+  terms_version: string | null;
+  terms_accepted_at: string | null;
+  created_at: string;
+}
+
+export interface LgpdPlatformSettings {
+  dpoName: string;
+  dpoEmail: string;
+  privacyPolicyVersion: string;
+  termsVersion: string;
+  retentionYears: number;
+}
+
+export interface PrivacyRequestRecord {
+  id: string;
+  protocol_code: string;
+  requester_name: string;
+  requester_email: string;
+  requester_role: DsarRequesterRole;
+  request_type: DsarRequestType;
+  details: string;
+  status: DsarStatus;
+  response_note: string | null;
+  due_at: string;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface UserConsentLogRecord {
+  id: string;
+  user_id: string;
+  document_type: string;
+  document_version: string;
+  action: string;
+  ip_hash: string | null;
+  user_agent: string | null;
   created_at: string;
 }
 
@@ -109,6 +161,10 @@ interface RawUserRow {
   status?: string | null;
   plan_tier?: string | null;
   admin_notes?: string | null;
+  privacy_policy_version?: string | null;
+  privacy_accepted_at?: string | null;
+  terms_version?: string | null;
+  terms_accepted_at?: string | null;
   created_at: string;
 }
 
@@ -186,6 +242,41 @@ const MIGRATIONS = [
     created_at TEXT NOT NULL
   );
   CREATE INDEX admin_audit_created ON admin_audit_logs (created_at DESC);
+  `,
+  `
+  ALTER TABLE users ADD COLUMN privacy_policy_version TEXT;
+  ALTER TABLE users ADD COLUMN privacy_accepted_at TEXT;
+  ALTER TABLE users ADD COLUMN terms_version TEXT;
+  ALTER TABLE users ADD COLUMN terms_accepted_at TEXT;
+
+  CREATE TABLE privacy_requests (
+    id TEXT PRIMARY KEY NOT NULL,
+    protocol_code TEXT NOT NULL UNIQUE,
+    requester_name TEXT NOT NULL,
+    requester_email TEXT NOT NULL,
+    requester_role TEXT NOT NULL DEFAULT 'visitante',
+    request_type TEXT NOT NULL,
+    details TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'aberto',
+    response_note TEXT,
+    due_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX privacy_requests_created ON privacy_requests (created_at DESC);
+
+  CREATE TABLE user_consent_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    document_type TEXT NOT NULL,
+    document_version TEXT NOT NULL,
+    action TEXT NOT NULL,
+    ip_hash TEXT,
+    user_agent TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX user_consent_logs_user ON user_consent_logs (user_id, created_at DESC);
   `,
 ];
 
@@ -265,6 +356,10 @@ export class AuthStore {
       status,
       plan_tier,
       is_admin: canAccessAdmin(role, status),
+      privacy_policy_version: row.privacy_policy_version ?? null,
+      privacy_accepted_at: row.privacy_accepted_at ?? null,
+      terms_version: row.terms_version ?? null,
+      terms_accepted_at: row.terms_accepted_at ?? null,
       created_at: row.created_at,
     };
   }
@@ -360,6 +455,10 @@ export class AuthStore {
       status: 'active',
       plan_tier: planTier,
       is_admin: canAccessAdmin(role, 'active'),
+      privacy_policy_version: null,
+      privacy_accepted_at: null,
+      terms_version: null,
+      terms_accepted_at: null,
       created_at: now,
     };
   }
@@ -408,6 +507,10 @@ export class AuthStore {
       status: 'active',
       plan_tier: planTier,
       is_admin: canAccessAdmin(role, 'active'),
+      privacy_policy_version: null,
+      privacy_accepted_at: null,
+      terms_version: null,
+      terms_accepted_at: null,
       created_at: now,
     };
   }
@@ -526,7 +629,9 @@ export class AuthStore {
       .prepare(
         `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
                 u.id, u.name, u.email, u.password_hash, u.subdomain, u.clinic_name,
-                u.google_sub, u.avatar_url, u.auth_provider, u.role, u.status, u.plan_tier, u.created_at
+                u.google_sub, u.avatar_url, u.auth_provider, u.role, u.status, u.plan_tier,
+                u.privacy_policy_version, u.privacy_accepted_at, u.terms_version, u.terms_accepted_at,
+                u.created_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
       )
       .get(sha256(token)) as (RawUserRow & { session_id: string; expires_at: string; last_seen_at: string }) | undefined;
@@ -807,6 +912,184 @@ export class AuthStore {
     return this.db
       .prepare('SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT ?')
       .all(limit) as AdminAuditRecord[];
+  }
+
+  // ── LGPD: DPO, Aceite de Termos e Solicitações de Titulares (DSAR) ────────
+
+  getLgpdSettings(): LgpdPlatformSettings {
+    const rows = this.db.prepare('SELECT key, value FROM platform_settings').all() as { key: string; value: string }[];
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const parsedYears = Number(map.get('lgpd_retention_years') ?? DEFAULT_RETENTION_YEARS);
+    return {
+      dpoName: map.get('lgpd_dpo_name') || 'Encarregado de Dados (DPO) — NutriVínculo',
+      dpoEmail: map.get('lgpd_dpo_email') || this.ownerEmail,
+      privacyPolicyVersion: map.get('lgpd_privacy_version') || CURRENT_PRIVACY_VERSION,
+      termsVersion: map.get('lgpd_terms_version') || CURRENT_TERMS_VERSION,
+      retentionYears: Number.isFinite(parsedYears) && parsedYears >= 1 && parsedYears <= 50 ? parsedYears : DEFAULT_RETENTION_YEARS,
+    };
+  }
+
+  updateLgpdSettings(patch: Partial<LgpdPlatformSettings>): LgpdPlatformSettings {
+    const now = new Date().toISOString();
+    const upsert = this.db.prepare(
+      `INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    );
+
+    this.db.transaction(() => {
+      if (typeof patch.dpoName === 'string' && patch.dpoName.trim().length >= 2) {
+        upsert.run('lgpd_dpo_name', patch.dpoName.trim().slice(0, 120), now);
+      }
+      if (typeof patch.dpoEmail === 'string' && patch.dpoEmail.trim().includes('@')) {
+        upsert.run('lgpd_dpo_email', patch.dpoEmail.trim().toLowerCase().slice(0, 160), now);
+      }
+      if (typeof patch.privacyPolicyVersion === 'string' && patch.privacyPolicyVersion.trim().length >= 2) {
+        upsert.run('lgpd_privacy_version', patch.privacyPolicyVersion.trim().slice(0, 40), now);
+      }
+      if (typeof patch.termsVersion === 'string' && patch.termsVersion.trim().length >= 2) {
+        upsert.run('lgpd_terms_version', patch.termsVersion.trim().slice(0, 40), now);
+      }
+      if (typeof patch.retentionYears === 'number' && Number.isFinite(patch.retentionYears)) {
+        const clamped = Math.max(1, Math.min(50, Math.round(patch.retentionYears)));
+        upsert.run('lgpd_retention_years', String(clamped), now);
+      }
+    })();
+
+    return this.getLgpdSettings();
+  }
+
+  recordUserLegalAcceptance(params: {
+    userId: string;
+    privacyVersion?: string;
+    termsVersion?: string;
+    ipHash?: string | null;
+    userAgent?: string | null;
+  }): User | undefined {
+    const lgpd = this.getLgpdSettings();
+    const privacyVersion = params.privacyVersion || lgpd.privacyPolicyVersion;
+    const termsVersion = params.termsVersion || lgpd.termsVersion;
+    const now = new Date().toISOString();
+    const ua = params.userAgent ? params.userAgent.slice(0, 240) : null;
+
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE users
+           SET privacy_policy_version = ?, privacy_accepted_at = ?, terms_version = ?, terms_accepted_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(privacyVersion, now, termsVersion, now, now, params.userId);
+
+      const insertLog = this.db.prepare(
+        `INSERT INTO user_consent_logs (id, user_id, document_type, document_version, action, ip_hash, user_agent, created_at)
+         VALUES (?, ?, ?, ?, 'accepted', ?, ?, ?)`,
+      );
+      insertLog.run(crypto.randomBytes(12).toString('hex'), params.userId, 'privacy_policy', privacyVersion, params.ipHash ?? null, ua, now);
+      insertLog.run(crypto.randomBytes(12).toString('hex'), params.userId, 'terms_dpa', termsVersion, params.ipHash ?? null, ua, now);
+    })();
+
+    return this.getUser(params.userId);
+  }
+
+  listUserConsentLogs(userId: string, limit = 50): UserConsentLogRecord[] {
+    return this.db
+      .prepare('SELECT * FROM user_consent_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(userId, limit) as UserConsentLogRecord[];
+  }
+
+  createPrivacyRequest(params: {
+    requesterName: string;
+    requesterEmail: string;
+    requesterRole: DsarRequesterRole;
+    requestType: DsarRequestType;
+    details: string;
+  }): PrivacyRequestRecord {
+    const id = crypto.randomBytes(12).toString('hex');
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const dueAt = computeDsarDueDate(nowDate);
+    const protocolCode = generateProtocolCode(nowDate);
+    const requesterName = params.requesterName.trim().slice(0, 120);
+    const requesterEmail = params.requesterEmail.trim().toLowerCase().slice(0, 160);
+    const details = params.details.trim().slice(0, 1500);
+
+    this.db
+      .prepare(
+        `INSERT INTO privacy_requests
+         (id, protocol_code, requester_name, requester_email, requester_role, request_type, details, status, response_note, due_at, created_at, updated_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'aberto', NULL, ?, ?, ?, NULL)`,
+      )
+      .run(id, protocolCode, requesterName, requesterEmail, params.requesterRole, params.requestType, details, dueAt, now, now);
+
+    return {
+      id,
+      protocol_code: protocolCode,
+      requester_name: requesterName,
+      requester_email: requesterEmail,
+      requester_role: params.requesterRole,
+      request_type: params.requestType,
+      details,
+      status: 'aberto',
+      response_note: null,
+      due_at: dueAt,
+      created_at: now,
+      updated_at: now,
+      resolved_at: null,
+    };
+  }
+
+  listPrivacyRequests(limit = 200): PrivacyRequestRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM privacy_requests ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as PrivacyRequestRecord[];
+    return rows.map((r) => ({
+      ...r,
+      requester_role: isValidDsarRole(r.requester_role) ? r.requester_role : 'visitante',
+      request_type: isValidDsarType(r.request_type) ? r.request_type : 'confirmacao_acesso',
+      status: isValidDsarStatus(r.status) ? r.status : 'aberto',
+    }));
+  }
+
+  updatePrivacyRequest(
+    id: string,
+    patch: { status?: DsarStatus; responseNote?: string | null },
+  ): PrivacyRequestRecord | undefined {
+    const existing = this.db
+      .prepare('SELECT * FROM privacy_requests WHERE id = ?')
+      .get(id) as PrivacyRequestRecord | undefined;
+    if (!existing) return undefined;
+
+    const nextStatus: DsarStatus =
+      patch.status && isValidDsarStatus(patch.status)
+        ? patch.status
+        : isValidDsarStatus(existing.status)
+          ? existing.status
+          : 'aberto';
+    const nextNote =
+      patch.responseNote !== undefined
+        ? patch.responseNote?.trim()
+          ? patch.responseNote.trim().slice(0, 1000)
+          : null
+        : existing.response_note;
+    const now = new Date().toISOString();
+    const resolvedAt =
+      nextStatus === 'concluido' || nextStatus === 'indeferido'
+        ? existing.resolved_at ?? now
+        : null;
+
+    this.db
+      .prepare('UPDATE privacy_requests SET status = ?, response_note = ?, updated_at = ?, resolved_at = ? WHERE id = ?')
+      .run(nextStatus, nextNote, now, resolvedAt, id);
+
+    return {
+      ...existing,
+      requester_role: isValidDsarRole(existing.requester_role) ? existing.requester_role : 'visitante',
+      request_type: isValidDsarType(existing.request_type) ? existing.request_type : 'confirmacao_acesso',
+      status: nextStatus,
+      response_note: nextNote,
+      updated_at: now,
+      resolved_at: resolvedAt,
+    };
   }
 
   close() {

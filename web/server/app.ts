@@ -5,11 +5,12 @@ import path from 'node:path';
 import type { ServerConfig } from './config';
 import { AuthStore } from './db/authStore';
 import { UserDatabases } from './db/userDb';
-import { attachSession, attachTenant, HttpError, requireCsrfHeader } from './middleware/auth';
+import { attachSession, attachTenant, HttpError, isHttpsRequest, requireCsrfHeader } from './middleware/auth';
 import { createAdminRouter } from './routes/admin';
 import { createApiRouter } from './routes/api';
 import { createAuthRouter } from './routes/auth';
 import { createGoogleAuthRouter, type FetchLike } from './routes/googleAuth';
+import { createLgpdRouter } from './routes/lgpd';
 
 export interface AppInstance {
   app: express.Express;
@@ -80,10 +81,14 @@ export function createApp(config: ServerConfig, options: CreateAppOptions = {}):
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
 
-  // Cabeçalhos básicos de segurança e validação estrita da origem JavaScript (sem wildcard).
+  // Cabeçalhos de segurança (Art. 46 LGPD) e validação estrita da origem JavaScript (sem wildcard).
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    if (isHttpsRequest(req, config)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
 
     const originHeader = req.get('origin');
     if (originHeader) {
@@ -132,6 +137,7 @@ export function createApp(config: ServerConfig, options: CreateAppOptions = {}):
   app.use('/api', requireCsrfHeader);
   app.use('/api/auth', createAuthRouter(auth, userDbs, config));
   app.use('/api/admin', createAdminRouter(auth, userDbs, config));
+  app.use('/api', createLgpdRouter(auth, userDbs, config));
   app.use('/api', createApiRouter(auth, userDbs));
 
   // Em produção (ou se dist/ existir), serve a SPA construída pelo Vite.

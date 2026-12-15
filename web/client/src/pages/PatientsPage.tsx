@@ -6,6 +6,7 @@ import type { Sex } from '@mobile/data/models';
 import { formatAge, formatDate, initials } from '@mobile/lib/format';
 import { EmptyState, Modal, toast } from '../components/ui';
 import { api, ApiError } from '../lib/api';
+import { isMinorBirthDate } from '../lib/lgpdHelpers';
 
 export function PatientsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -184,6 +185,16 @@ export function PatientsPage() {
               </div>
             </div>
           </div>
+
+          {isMinorBirthDate(birthDate) && (
+            <div className="callout callout-info small" role="note">
+              <div>
+                <strong>Paciente menor de 18 anos (Art. 14 da LGPD):</strong> após salvar o cadastro, abra a aba{' '}
+                <strong>Privacidade e LGPD</strong> da ficha para registrar o nome do responsável legal e imprimir o
+                TCLE.
+              </div>
+            </div>
+          )}
 
           <div className="grid-2">
             <div className="field">

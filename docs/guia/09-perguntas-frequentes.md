@@ -1,36 +1,36 @@
-<!-- palavras-chave: dúvida, pergunta, faq, gratuito, grátis, preço, pago, código aberto, open source, github, iphone, ios, android, computador, navegador, erro, problema, bug, sugestão, atualizar, versão, novidades, licença, citar -->
+<!-- palavras-chave: dúvida, pergunta, faq, planos, assinatura, preço, pago, proprietário, licença, suporte, iphone, ios, android, computador, navegador, erro, problema, bug, sugestão, atualizar, versão, novidades, citar -->
 # Perguntas frequentes
 
-Respostas curtas para as dúvidas mais comuns sobre o app, os dados e o projeto.
+Respostas curtas para as dúvidas mais comuns sobre o NutriVínculo, os dados e os planos.
 
-## O app é gratuito?
+## O NutriVínculo é gratuito ou open source?
 
-Sim, e todas as funcionalidades são abertas a todos. O código é aberto sob a licença GPL-3.0: qualquer pessoa pode ler, conferir, adaptar e contribuir.
+Não. O NutriVínculo é uma plataforma SaaS proprietária (software comercial de código fechado), com todos os direitos reservados. Oferecemos planos para consultórios individuais e clínicas, além de período de avaliação.
 
-## Funciona no iPhone e no computador?
+## Funciona no celular e no computador?
 
-O app roda no Android, no iOS e no navegador. Os dados de cada aparelho são independentes: para levar as fichas de um para outro, use o backup.
+Sim. O NutriVínculo funciona no navegador (computador, tablet e celular) e pode ser instalado como aplicativo PWA na tela inicial, mantendo seus dados sincronizados com o banco isolado do seu consultório.
 
 ## Preciso de internet?
 
-Não. Só para salvar o backup na nuvem, se você escolher o Google Drive, ou para abrir links externos.
+A plataforma web exige conexão com a internet para salvar e consultar registros no banco isolado do seu consultório. Você também pode exportar backups cifrados (AES-256-GCM) sempre que desejar.
 
 ## Os resultados são confiáveis?
 
-Cada fórmula foi conferida na fonte primária, e o exemplo publicado de cada método é testado automaticamente nas duas implementações do projeto. Mesmo assim, as calculadoras apoiam e não substituem o julgamento clínico. Veja **Mais → Referências e auditoria**.
+Cada fórmula foi conferida na fonte primária e testada automaticamente com os exemplos publicados de cada método. Mesmo assim, as calculadoras apoiam e não substituem o julgamento clínico. Veja **Mais → Referências (55)**.
 
 ## Encontrei um erro. Como aviso?
 
-Em **Mais → Relatar um problema**. O app monta o relato com informações técnicas (versão, sistema, erros registrados no aparelho) e abre o GitHub já preenchido. Nada é enviado sem você ver. Não inclua dados de pacientes.
+Entre em contato com nosso canal de suporte oficial informando a tela, o navegador e os passos para reproduzir o problema. Nunca inclua dados reais de pacientes em mensagens de suporte.
 
 ## Como sei o que mudou numa versão?
 
-Em **Mais → Sobre o OpenNutri BR → Novidades**.
+Em **Mais → Sobre e créditos → Novidades (Changelog)**.
 
-## Como citar o app num trabalho?
+## Como citar o NutriVínculo num trabalho?
 
-Em **Mais → Sobre o OpenNutri BR → Como citar**.
+Cite o nome da plataforma (NutriVínculo), a versão utilizada e a referência científica primária exibida dentro de cada calculadora.
 
-## O app fica com os dados dos meus pacientes?
+## Quem é o dono dos dados dos meus pacientes?
 
-Não. Os dados ficam só no seu aparelho; ninguém mais tem acesso. Veja [Privacidade e LGPD](07-privacidade.md).
+Você (nutricionista/clínica) é o Controlador dos dados dos seus pacientes, em banco SQLite isolado por conta, conforme a LGPD. Você pode exportar prontuários em JSON, gerar backup cifrado ou excluir a conta integralmente a qualquer momento. Veja [Privacidade e LGPD](07-privacidade.md).

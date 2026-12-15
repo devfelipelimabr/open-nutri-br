@@ -99,12 +99,12 @@ var import_node_path6 = __toESM(require("node:path"), 1);
 
 // server/app.ts
 var import_cookie_parser = __toESM(require("cookie-parser"), 1);
-var import_express5 = __toESM(require("express"), 1);
+var import_express6 = __toESM(require("express"), 1);
 var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path4 = __toESM(require("node:path"), 1);
 
 // server/db/authStore.ts
-var import_node_crypto = __toESM(require("node:crypto"), 1);
+var import_node_crypto2 = __toESM(require("node:crypto"), 1);
 var import_node_fs2 = __toESM(require("node:fs"), 1);
 var import_node_path2 = __toESM(require("node:path"), 1);
 var import_node_util = require("node:util");
@@ -182,6 +182,100 @@ function validateAdminUserMutation(input) {
     }
   }
   return { ok: true };
+}
+
+// server/lib/lgpdRules.ts
+var import_node_crypto = __toESM(require("node:crypto"), 1);
+var CURRENT_PRIVACY_VERSION = "2026-04-v1";
+var CURRENT_TERMS_VERSION = "2026-04-v1";
+var CURRENT_PATIENT_TERM_VERSION = "2026-04-tcle-v1";
+var DEFAULT_RETENTION_YEARS = 20;
+var VALID_LEGAL_BASES = /* @__PURE__ */ new Set([
+  "tutela_saude",
+  "consentimento",
+  "execucao_contrato",
+  "obrigacao_legal"
+]);
+var VALID_CONSENT_STATUSES = /* @__PURE__ */ new Set(["ativo", "pendente", "revogado"]);
+var VALID_DSAR_TYPES = /* @__PURE__ */ new Set([
+  "confirmacao_acesso",
+  "correcao",
+  "portabilidade",
+  "anonimizacao_bloqueio",
+  "eliminacao",
+  "revogacao_consentimento",
+  "informacao_compartilhamento"
+]);
+var VALID_DSAR_STATUSES = /* @__PURE__ */ new Set([
+  "aberto",
+  "em_analise",
+  "concluido",
+  "indeferido"
+]);
+var VALID_DSAR_ROLES = /* @__PURE__ */ new Set([
+  "nutricionista",
+  "paciente",
+  "visitante"
+]);
+function isValidLegalBasis(value) {
+  return typeof value === "string" && VALID_LEGAL_BASES.has(value);
+}
+function isValidConsentStatus(value) {
+  return typeof value === "string" && VALID_CONSENT_STATUSES.has(value);
+}
+function isValidDsarType(value) {
+  return typeof value === "string" && VALID_DSAR_TYPES.has(value);
+}
+function isValidDsarStatus(value) {
+  return typeof value === "string" && VALID_DSAR_STATUSES.has(value);
+}
+function isValidDsarRole(value) {
+  return typeof value === "string" && VALID_DSAR_ROLES.has(value);
+}
+function isMinorBirthDate(birthDate, referenceDate = /* @__PURE__ */ new Date()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return false;
+  const refYear = referenceDate.getUTCFullYear();
+  const refMonth = referenceDate.getUTCMonth() + 1;
+  const refDay = referenceDate.getUTCDate();
+  let age = refYear - year;
+  if (refMonth < month || refMonth === month && refDay < day) {
+    age -= 1;
+  }
+  return age >= 0 && age < 18;
+}
+function computeDsarDueDate(createdAt = /* @__PURE__ */ new Date()) {
+  const due = new Date(createdAt.getTime() + 15 * 864e5);
+  return due.toISOString();
+}
+function generateProtocolCode(now = /* @__PURE__ */ new Date()) {
+  const year = now.getUTCFullYear();
+  const suffix = import_node_crypto.default.randomBytes(3).toString("hex").toUpperCase();
+  return `LGPD-${year}-${suffix}`;
+}
+function hashIpForAudit(ip, salt) {
+  const clean = ip?.trim();
+  if (!clean) return null;
+  return import_node_crypto.default.createHash("sha256").update(`${salt}:${clean}`).digest("hex").slice(0, 16);
+}
+function validatePatientConsentInput(input) {
+  if (!isValidLegalBasis(input.legalBasis)) {
+    return { ok: false, error: "Selecione uma base legal v\xE1lida prevista na LGPD." };
+  }
+  if (!isValidConsentStatus(input.status)) {
+    return { ok: false, error: "Status de consentimento inv\xE1lido." };
+  }
+  if (input.isMinor && input.status === "ativo" && (!input.guardianName || input.guardianName.trim().length < 2)) {
+    return {
+      ok: false,
+      error: "Para pacientes menores de 18 anos, informe o nome do respons\xE1vel legal (Art. 14, \xA71\xBA da LGPD)."
+    };
+  }
+  return { ok: true, legalBasis: input.legalBasis, status: input.status };
 }
 
 // server/lib/tenant.ts
@@ -442,7 +536,7 @@ var SqliteFileDb = class {
 };
 
 // server/db/authStore.ts
-var scrypt = (0, import_node_util.promisify)(import_node_crypto.default.scrypt);
+var scrypt = (0, import_node_util.promisify)(import_node_crypto2.default.scrypt);
 var MIGRATIONS = [
   `
   CREATE TABLE users (
@@ -509,12 +603,47 @@ var MIGRATIONS = [
     created_at TEXT NOT NULL
   );
   CREATE INDEX admin_audit_created ON admin_audit_logs (created_at DESC);
+  `,
+  `
+  ALTER TABLE users ADD COLUMN privacy_policy_version TEXT;
+  ALTER TABLE users ADD COLUMN privacy_accepted_at TEXT;
+  ALTER TABLE users ADD COLUMN terms_version TEXT;
+  ALTER TABLE users ADD COLUMN terms_accepted_at TEXT;
+
+  CREATE TABLE privacy_requests (
+    id TEXT PRIMARY KEY NOT NULL,
+    protocol_code TEXT NOT NULL UNIQUE,
+    requester_name TEXT NOT NULL,
+    requester_email TEXT NOT NULL,
+    requester_role TEXT NOT NULL DEFAULT 'visitante',
+    request_type TEXT NOT NULL,
+    details TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'aberto',
+    response_note TEXT,
+    due_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX privacy_requests_created ON privacy_requests (created_at DESC);
+
+  CREATE TABLE user_consent_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    document_type TEXT NOT NULL,
+    document_version TEXT NOT NULL,
+    action TEXT NOT NULL,
+    ip_hash TEXT,
+    user_agent TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX user_consent_logs_user ON user_consent_logs (user_id, created_at DESC);
   `
 ];
 var SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
 var MIN_PASSWORD = 8;
 async function hashPassword(password) {
-  const salt = import_node_crypto.default.randomBytes(16);
+  const salt = import_node_crypto2.default.randomBytes(16);
   const hash = await scrypt(password.normalize("NFC"), salt, SCRYPT.keylen, {
     N: SCRYPT.N,
     r: SCRYPT.r,
@@ -532,9 +661,9 @@ async function verifyPassword(password, stored) {
     r: Number(r),
     p: Number(p)
   });
-  return import_node_crypto.default.timingSafeEqual(expected, actual);
+  return import_node_crypto2.default.timingSafeEqual(expected, actual);
 }
-var sha256 = (value) => import_node_crypto.default.createHash("sha256").update(value).digest("hex");
+var sha256 = (value) => import_node_crypto2.default.createHash("sha256").update(value).digest("hex");
 var AuthStore = class {
   constructor(dataDir, sessionDays, ownerEmail = DEFAULT_SAAS_OWNER_EMAIL) {
     this.sessionDays = sessionDays;
@@ -573,6 +702,10 @@ var AuthStore = class {
       status,
       plan_tier,
       is_admin: canAccessAdmin(role, status),
+      privacy_policy_version: row.privacy_policy_version ?? null,
+      privacy_accepted_at: row.privacy_accepted_at ?? null,
+      terms_version: row.terms_version ?? null,
+      terms_accepted_at: row.terms_accepted_at ?? null,
       created_at: row.created_at
     };
   }
@@ -608,11 +741,11 @@ var AuthStore = class {
       const candidate = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, "")}${suffix}`;
       if (this.isSubdomainAvailable(candidate)) return candidate;
     }
-    return `nutri-${import_node_crypto.default.randomBytes(4).toString("hex")}`;
+    return `nutri-${import_node_crypto2.default.randomBytes(4).toString("hex")}`;
   }
   async createUser(name, email, password, options) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const id = import_node_crypto.default.randomBytes(16).toString("hex");
+    const id = import_node_crypto2.default.randomBytes(16).toString("hex");
     const cleanName = name.trim();
     const cleanEmail = email.trim().toLowerCase();
     const clinicName = options?.clinicName?.trim() ? options.clinicName.trim().slice(0, 80) : null;
@@ -637,12 +770,16 @@ var AuthStore = class {
       status: "active",
       plan_tier: planTier,
       is_admin: canAccessAdmin(role, "active"),
+      privacy_policy_version: null,
+      privacy_accepted_at: null,
+      terms_version: null,
+      terms_accepted_at: null,
       created_at: now
     };
   }
   createGoogleUser(params) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const id = import_node_crypto.default.randomBytes(16).toString("hex");
+    const id = import_node_crypto2.default.randomBytes(16).toString("hex");
     const cleanName = params.name.trim() || params.email.split("@")[0] || "Profissional";
     const cleanEmail = params.email.trim().toLowerCase();
     const clinicName = params.clinicName?.trim() ? params.clinicName.trim().slice(0, 80) : null;
@@ -672,6 +809,10 @@ var AuthStore = class {
       status: "active",
       plan_tier: planTier,
       is_admin: canAccessAdmin(role, "active"),
+      privacy_policy_version: null,
+      privacy_accepted_at: null,
+      terms_version: null,
+      terms_accepted_at: null,
       created_at: now
     };
   }
@@ -731,13 +872,13 @@ var AuthStore = class {
   }
   /** Cria a sessão e devolve o token (só o hash fica no banco). */
   createSession(userId, userAgent) {
-    const token = import_node_crypto.default.randomBytes(32).toString("base64url");
+    const token = import_node_crypto2.default.randomBytes(32).toString("base64url");
     const now = /* @__PURE__ */ new Date();
     const expires = new Date(now.getTime() + this.sessionDays * 864e5);
     this.db.prepare(
       "INSERT INTO sessions (id, token_hash, user_id, user_agent, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
     ).run(
-      import_node_crypto.default.randomBytes(12).toString("hex"),
+      import_node_crypto2.default.randomBytes(12).toString("hex"),
       sha256(token),
       userId,
       userAgent?.slice(0, 300) ?? null,
@@ -752,7 +893,9 @@ var AuthStore = class {
     const row = this.db.prepare(
       `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
                 u.id, u.name, u.email, u.password_hash, u.subdomain, u.clinic_name,
-                u.google_sub, u.avatar_url, u.auth_provider, u.role, u.status, u.plan_tier, u.created_at
+                u.google_sub, u.avatar_url, u.auth_provider, u.role, u.status, u.plan_tier,
+                u.privacy_policy_version, u.privacy_accepted_at, u.terms_version, u.terms_accepted_at,
+                u.created_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
     ).get(sha256(token));
     if (!row) return null;
@@ -870,7 +1013,7 @@ var AuthStore = class {
     return this.db.prepare("SELECT id, user_id FROM sessions WHERE id = ?").get(sessionId);
   }
   createClinicInquiry(params) {
-    const id = import_node_crypto.default.randomBytes(12).toString("hex");
+    const id = import_node_crypto2.default.randomBytes(12).toString("hex");
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const contactName = params.contactName.trim().slice(0, 120);
     const contactEmail = params.contactEmail.trim().toLowerCase().slice(0, 160);
@@ -914,7 +1057,7 @@ var AuthStore = class {
     };
   }
   recordAuditLog(entry) {
-    const id = import_node_crypto.default.randomBytes(12).toString("hex");
+    const id = import_node_crypto2.default.randomBytes(12).toString("hex");
     const now = (/* @__PURE__ */ new Date()).toISOString();
     this.db.prepare(
       `INSERT INTO admin_audit_logs (id, actor_user_id, actor_email, action, target_user_id, target_email, summary, created_at)
@@ -932,6 +1075,126 @@ var AuthStore = class {
   }
   listAuditLogs(limit = 100) {
     return this.db.prepare("SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT ?").all(limit);
+  }
+  // ── LGPD: DPO, Aceite de Termos e Solicitações de Titulares (DSAR) ────────
+  getLgpdSettings() {
+    const rows = this.db.prepare("SELECT key, value FROM platform_settings").all();
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const parsedYears = Number(map.get("lgpd_retention_years") ?? DEFAULT_RETENTION_YEARS);
+    return {
+      dpoName: map.get("lgpd_dpo_name") || "Encarregado de Dados (DPO) \u2014 NutriV\xEDnculo",
+      dpoEmail: map.get("lgpd_dpo_email") || this.ownerEmail,
+      privacyPolicyVersion: map.get("lgpd_privacy_version") || CURRENT_PRIVACY_VERSION,
+      termsVersion: map.get("lgpd_terms_version") || CURRENT_TERMS_VERSION,
+      retentionYears: Number.isFinite(parsedYears) && parsedYears >= 1 && parsedYears <= 50 ? parsedYears : DEFAULT_RETENTION_YEARS
+    };
+  }
+  updateLgpdSettings(patch) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const upsert = this.db.prepare(
+      `INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    );
+    this.db.transaction(() => {
+      if (typeof patch.dpoName === "string" && patch.dpoName.trim().length >= 2) {
+        upsert.run("lgpd_dpo_name", patch.dpoName.trim().slice(0, 120), now);
+      }
+      if (typeof patch.dpoEmail === "string" && patch.dpoEmail.trim().includes("@")) {
+        upsert.run("lgpd_dpo_email", patch.dpoEmail.trim().toLowerCase().slice(0, 160), now);
+      }
+      if (typeof patch.privacyPolicyVersion === "string" && patch.privacyPolicyVersion.trim().length >= 2) {
+        upsert.run("lgpd_privacy_version", patch.privacyPolicyVersion.trim().slice(0, 40), now);
+      }
+      if (typeof patch.termsVersion === "string" && patch.termsVersion.trim().length >= 2) {
+        upsert.run("lgpd_terms_version", patch.termsVersion.trim().slice(0, 40), now);
+      }
+      if (typeof patch.retentionYears === "number" && Number.isFinite(patch.retentionYears)) {
+        const clamped = Math.max(1, Math.min(50, Math.round(patch.retentionYears)));
+        upsert.run("lgpd_retention_years", String(clamped), now);
+      }
+    })();
+    return this.getLgpdSettings();
+  }
+  recordUserLegalAcceptance(params) {
+    const lgpd = this.getLgpdSettings();
+    const privacyVersion = params.privacyVersion || lgpd.privacyPolicyVersion;
+    const termsVersion = params.termsVersion || lgpd.termsVersion;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const ua = params.userAgent ? params.userAgent.slice(0, 240) : null;
+    this.db.transaction(() => {
+      this.db.prepare(
+        `UPDATE users
+           SET privacy_policy_version = ?, privacy_accepted_at = ?, terms_version = ?, terms_accepted_at = ?, updated_at = ?
+           WHERE id = ?`
+      ).run(privacyVersion, now, termsVersion, now, now, params.userId);
+      const insertLog = this.db.prepare(
+        `INSERT INTO user_consent_logs (id, user_id, document_type, document_version, action, ip_hash, user_agent, created_at)
+         VALUES (?, ?, ?, ?, 'accepted', ?, ?, ?)`
+      );
+      insertLog.run(import_node_crypto2.default.randomBytes(12).toString("hex"), params.userId, "privacy_policy", privacyVersion, params.ipHash ?? null, ua, now);
+      insertLog.run(import_node_crypto2.default.randomBytes(12).toString("hex"), params.userId, "terms_dpa", termsVersion, params.ipHash ?? null, ua, now);
+    })();
+    return this.getUser(params.userId);
+  }
+  listUserConsentLogs(userId, limit = 50) {
+    return this.db.prepare("SELECT * FROM user_consent_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").all(userId, limit);
+  }
+  createPrivacyRequest(params) {
+    const id = import_node_crypto2.default.randomBytes(12).toString("hex");
+    const nowDate = /* @__PURE__ */ new Date();
+    const now = nowDate.toISOString();
+    const dueAt = computeDsarDueDate(nowDate);
+    const protocolCode = generateProtocolCode(nowDate);
+    const requesterName = params.requesterName.trim().slice(0, 120);
+    const requesterEmail = params.requesterEmail.trim().toLowerCase().slice(0, 160);
+    const details = params.details.trim().slice(0, 1500);
+    this.db.prepare(
+      `INSERT INTO privacy_requests
+         (id, protocol_code, requester_name, requester_email, requester_role, request_type, details, status, response_note, due_at, created_at, updated_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'aberto', NULL, ?, ?, ?, NULL)`
+    ).run(id, protocolCode, requesterName, requesterEmail, params.requesterRole, params.requestType, details, dueAt, now, now);
+    return {
+      id,
+      protocol_code: protocolCode,
+      requester_name: requesterName,
+      requester_email: requesterEmail,
+      requester_role: params.requesterRole,
+      request_type: params.requestType,
+      details,
+      status: "aberto",
+      response_note: null,
+      due_at: dueAt,
+      created_at: now,
+      updated_at: now,
+      resolved_at: null
+    };
+  }
+  listPrivacyRequests(limit = 200) {
+    const rows = this.db.prepare("SELECT * FROM privacy_requests ORDER BY created_at DESC LIMIT ?").all(limit);
+    return rows.map((r) => ({
+      ...r,
+      requester_role: isValidDsarRole(r.requester_role) ? r.requester_role : "visitante",
+      request_type: isValidDsarType(r.request_type) ? r.request_type : "confirmacao_acesso",
+      status: isValidDsarStatus(r.status) ? r.status : "aberto"
+    }));
+  }
+  updatePrivacyRequest(id, patch) {
+    const existing = this.db.prepare("SELECT * FROM privacy_requests WHERE id = ?").get(id);
+    if (!existing) return void 0;
+    const nextStatus = patch.status && isValidDsarStatus(patch.status) ? patch.status : isValidDsarStatus(existing.status) ? existing.status : "aberto";
+    const nextNote = patch.responseNote !== void 0 ? patch.responseNote?.trim() ? patch.responseNote.trim().slice(0, 1e3) : null : existing.response_note;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const resolvedAt = nextStatus === "concluido" || nextStatus === "indeferido" ? existing.resolved_at ?? now : null;
+    this.db.prepare("UPDATE privacy_requests SET status = ?, response_note = ?, updated_at = ?, resolved_at = ? WHERE id = ?").run(nextStatus, nextNote, now, resolvedAt, id);
+    return {
+      ...existing,
+      requester_role: isValidDsarRole(existing.requester_role) ? existing.requester_role : "visitante",
+      request_type: isValidDsarType(existing.request_type) ? existing.request_type : "confirmacao_acesso",
+      status: nextStatus,
+      response_note: nextNote,
+      updated_at: now,
+      resolved_at: resolvedAt
+    };
   }
   close() {
     this.db.close();
@@ -7779,6 +8042,326 @@ function catalogEntry(slug) {
   return BY_SLUG.get(slug);
 }
 
+// server/db/lgpdStore.ts
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var LGPD_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS patient_consents (
+  id TEXT PRIMARY KEY NOT NULL,
+  patient_id TEXT NOT NULL UNIQUE REFERENCES patients(id) ON DELETE CASCADE,
+  legal_basis TEXT NOT NULL DEFAULT 'tutela_saude',
+  status TEXT NOT NULL DEFAULT 'pendente',
+  is_minor INTEGER NOT NULL DEFAULT 0,
+  guardian_name TEXT,
+  guardian_cpf TEXT,
+  purpose TEXT,
+  term_version TEXT NOT NULL DEFAULT '${CURRENT_PATIENT_TERM_VERSION}',
+  granted_at TEXT,
+  revoked_at TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_patient_consents_patient ON patient_consents (patient_id);
+
+CREATE TABLE IF NOT EXISTS lgpd_access_logs (
+  id TEXT PRIMARY KEY NOT NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lgpd_access_logs_created ON lgpd_access_logs (created_at DESC);
+`;
+async function ensureTenantLgpdTables(db) {
+  await db.execAsync(LGPD_SCHEMA_SQL);
+}
+function mapConsent(row) {
+  return {
+    id: row.id,
+    patient_id: row.patient_id,
+    legal_basis: isValidLegalBasis(row.legal_basis) ? row.legal_basis : "tutela_saude",
+    status: isValidConsentStatus(row.status) ? row.status : "pendente",
+    is_minor: Boolean(row.is_minor),
+    guardian_name: row.guardian_name,
+    guardian_cpf: row.guardian_cpf,
+    purpose: row.purpose,
+    term_version: row.term_version || CURRENT_PATIENT_TERM_VERSION,
+    granted_at: row.granted_at,
+    revoked_at: row.revoked_at,
+    notes: row.notes,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  };
+}
+function tenantLgpdRepository(db) {
+  return {
+    async getPatientConsent(patientId) {
+      const row = await db.getFirstAsync(
+        "SELECT * FROM patient_consents WHERE patient_id = ?",
+        [patientId]
+      );
+      return row ? mapConsent(row) : null;
+    },
+    async upsertPatientConsent(input) {
+      const existing = await this.getPatientConsent(input.patientId);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const termVersion = input.termVersion?.trim() || CURRENT_PATIENT_TERM_VERSION;
+      const guardianName = input.guardianName?.trim() ? input.guardianName.trim().slice(0, 120) : null;
+      const guardianCpf = input.guardianCpf?.trim() ? input.guardianCpf.trim().slice(0, 20) : null;
+      const purpose = input.purpose?.trim() ? input.purpose.trim().slice(0, 400) : "Avalia\xE7\xE3o nutricional, elabora\xE7\xE3o de plano alimentar e acompanhamento cl\xEDnico.";
+      const notes = input.notes?.trim() ? input.notes.trim().slice(0, 500) : null;
+      let grantedAt = existing?.granted_at ?? null;
+      let revokedAt = existing?.revoked_at ?? null;
+      if (input.status === "ativo") {
+        grantedAt = existing?.status === "ativo" && existing.granted_at ? existing.granted_at : now;
+        revokedAt = null;
+      } else if (input.status === "revogado") {
+        revokedAt = now;
+      }
+      if (existing) {
+        await db.runAsync(
+          `UPDATE patient_consents
+           SET legal_basis = ?, status = ?, is_minor = ?, guardian_name = ?, guardian_cpf = ?,
+               purpose = ?, term_version = ?, granted_at = ?, revoked_at = ?, notes = ?, updated_at = ?
+           WHERE patient_id = ?`,
+          [
+            input.legalBasis,
+            input.status,
+            input.isMinor ? 1 : 0,
+            guardianName,
+            guardianCpf,
+            purpose,
+            termVersion,
+            grantedAt,
+            revokedAt,
+            notes,
+            now,
+            input.patientId
+          ]
+        );
+      } else {
+        const id = import_node_crypto3.default.randomBytes(12).toString("hex");
+        await db.runAsync(
+          `INSERT INTO patient_consents
+           (id, patient_id, legal_basis, status, is_minor, guardian_name, guardian_cpf, purpose, term_version, granted_at, revoked_at, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            input.patientId,
+            input.legalBasis,
+            input.status,
+            input.isMinor ? 1 : 0,
+            guardianName,
+            guardianCpf,
+            purpose,
+            termVersion,
+            grantedAt,
+            revokedAt,
+            notes,
+            now,
+            now
+          ]
+        );
+      }
+      return await this.getPatientConsent(input.patientId);
+    },
+    async recordAccessLog(entry) {
+      const id = import_node_crypto3.default.randomBytes(12).toString("hex");
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      await db.runAsync(
+        `INSERT INTO lgpd_access_logs (id, action, entity_type, entity_id, summary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          entry.action.trim().slice(0, 60),
+          entry.entityType.trim().slice(0, 40),
+          entry.entityId ?? null,
+          entry.summary.trim().slice(0, 260),
+          now
+        ]
+      );
+      await db.runAsync(
+        `DELETE FROM lgpd_access_logs
+         WHERE id NOT IN (SELECT id FROM lgpd_access_logs ORDER BY created_at DESC LIMIT 500)`
+      );
+    },
+    async listAccessLogs(options) {
+      const limit = Math.max(1, Math.min(options?.limit ?? 50, 200));
+      if (options?.entityId) {
+        return db.getAllAsync(
+          "SELECT * FROM lgpd_access_logs WHERE entity_id = ? ORDER BY created_at DESC LIMIT ?",
+          [options.entityId, limit]
+        );
+      }
+      return db.getAllAsync(
+        "SELECT * FROM lgpd_access_logs ORDER BY created_at DESC LIMIT ?",
+        [limit]
+      );
+    },
+    /**
+     * Anonimiza de forma irreversível os dados pessoais identificáveis de um paciente (Art. 12 e Art. 18, IV),
+     * preservando dados antropométricos desidentificados para histórico/estatística clínica.
+     */
+    async anonymizePatient(patientId) {
+      const shortCode = import_node_crypto3.default.randomBytes(3).toString("hex").toUpperCase();
+      const anonymizedName = `Paciente Anonimizado #${shortCode}`;
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const attRow = await db.getFirstAsync(
+        "SELECT COUNT(*) AS n FROM attachments WHERE patient_id = ?",
+        [patientId]
+      );
+      const deletedAttachments = Number(attRow?.n ?? 0);
+      await db.execAsync("BEGIN;");
+      try {
+        await db.runAsync(
+          `UPDATE patients
+           SET name = ?, phone = NULL, email = NULL, cpf = NULL,
+               notes = ?, updated_at = ?
+           WHERE id = ?`,
+          [anonymizedName, `Registro anonimizado conforme Art. 12 e Art. 18, IV da LGPD em ${now.slice(0, 10)}.`, now, patientId]
+        );
+        await db.runAsync("DELETE FROM attachments WHERE patient_id = ?", [patientId]);
+        await db.runAsync(
+          `UPDATE patient_consents
+           SET status = 'revogado', guardian_name = NULL, guardian_cpf = NULL,
+               notes = 'Titular anonimizado irreversivelmente.', revoked_at = ?, updated_at = ?
+           WHERE patient_id = ?`,
+          [now, now, patientId]
+        );
+        await db.execAsync("COMMIT;");
+      } catch (err) {
+        await db.execAsync("ROLLBACK;").catch(() => void 0);
+        throw err;
+      }
+      await this.recordAccessLog({
+        action: "patient_anonymized",
+        entityType: "patient",
+        entityId: patientId,
+        summary: `Dados pessoais anonimizados irreversivelmente (${anonymizedName}; ${deletedAttachments} anexo(s) removido(s)).`
+      });
+      return { anonymizedName, deletedAttachments };
+    },
+    /** Exporta dossiê estruturado de portabilidade para um titular específico (Art. 18, II e V). */
+    async exportPatientPortability(patientId) {
+      const patient = await db.getFirstAsync(
+        "SELECT * FROM patients WHERE id = ?",
+        [patientId]
+      );
+      if (!patient) return null;
+      const [consultations, calculations, mealPlans, attachments, appointments, tasks, consent] = await Promise.all([
+        db.getAllAsync(
+          "SELECT * FROM consultations WHERE patient_id = ? ORDER BY occurred_at DESC",
+          [patientId]
+        ),
+        db.getAllAsync(
+          "SELECT * FROM calculations WHERE patient_id = ? ORDER BY created_at DESC",
+          [patientId]
+        ),
+        db.getAllAsync(
+          "SELECT * FROM meal_plans WHERE patient_id = ? ORDER BY updated_at DESC",
+          [patientId]
+        ),
+        db.getAllAsync(
+          "SELECT id, name, mime_type, size_bytes, created_at FROM attachments WHERE patient_id = ? ORDER BY created_at DESC",
+          [patientId]
+        ),
+        db.getAllAsync(
+          "SELECT id, title, starts_at, duration_minutes, location, status, notes, created_at FROM appointments WHERE patient_id = ? ORDER BY starts_at DESC",
+          [patientId]
+        ),
+        db.getAllAsync(
+          "SELECT id, title, notes, due_at, done, done_at, created_at FROM tasks WHERE patient_id = ? ORDER BY created_at DESC",
+          [patientId]
+        ),
+        this.getPatientConsent(patientId)
+      ]);
+      const planIds = mealPlans.map((p) => String(p.id));
+      const mealPlanItems = planIds.length > 0 ? await db.getAllAsync(
+        `SELECT * FROM meal_plan_items WHERE plan_id IN (${planIds.map(() => "?").join(", ")}) ORDER BY meal, position`,
+        planIds
+      ) : [];
+      await this.recordAccessLog({
+        action: "patient_exported",
+        entityType: "patient",
+        entityId: patientId,
+        summary: "Exportou pacote de portabilidade de dados do titular (Art. 18, II e V da LGPD)."
+      });
+      return {
+        format: "nutrivinculo-lgpd-portability-v1",
+        legal_reference: "Lei n\xBA 13.709/2018 (LGPD) \u2014 Art. 18, II (Acesso) e V (Portabilidade)",
+        exported_at: (/* @__PURE__ */ new Date()).toISOString(),
+        patient,
+        consent,
+        consultations,
+        calculations,
+        meal_plans: mealPlans,
+        meal_plan_items: mealPlanItems,
+        appointments,
+        tasks,
+        attachments_metadata: attachments
+      };
+    },
+    /** Gera resumo simplificado do ROPA (Registro de Operações de Tratamento — Art. 37). */
+    async getRopaSummary() {
+      const patients = await db.getAllAsync(
+        "SELECT id, birth_date FROM patients WHERE archived = 0"
+      );
+      const consents = await db.getAllAsync("SELECT * FROM patient_consents");
+      const consentMap = new Map(consents.map((c) => [c.patient_id, mapConsent(c)]));
+      let consentsActive = 0;
+      let consentsPending = 0;
+      let consentsRevoked = 0;
+      let minorsTotal = 0;
+      let minorsWithGuardian = 0;
+      const byLegalBasis = {
+        tutela_saude: 0,
+        consentimento: 0,
+        execucao_contrato: 0,
+        obrigacao_legal: 0
+      };
+      for (const p of patients) {
+        const isMinor = isMinorBirthDate(p.birth_date);
+        const c = consentMap.get(p.id);
+        if (isMinor) {
+          minorsTotal += 1;
+          if (c && c.status === "ativo" && c.guardian_name) {
+            minorsWithGuardian += 1;
+          }
+        }
+        if (!c) {
+          consentsPending += 1;
+        } else {
+          byLegalBasis[c.legal_basis] = (byLegalBasis[c.legal_basis] ?? 0) + 1;
+          if (c.status === "ativo") consentsActive += 1;
+          else if (c.status === "revogado") consentsRevoked += 1;
+          else consentsPending += 1;
+        }
+      }
+      const [consultationsRow, attachmentsRow, mealPlansRow, logsRow] = await Promise.all([
+        db.getFirstAsync("SELECT COUNT(*) AS n FROM consultations"),
+        db.getFirstAsync("SELECT COUNT(*) AS n FROM attachments"),
+        db.getFirstAsync("SELECT COUNT(*) AS n FROM meal_plans"),
+        db.getFirstAsync("SELECT COUNT(*) AS n FROM lgpd_access_logs")
+      ]);
+      return {
+        totalPatients: patients.length,
+        activeConsents: consentsActive,
+        pendingConsents: consentsPending,
+        revokedConsents: consentsRevoked,
+        minorsCount: minorsTotal,
+        minorsWithGuardian,
+        minorsPendingGuardian: Math.max(0, minorsTotal - minorsWithGuardian),
+        byLegalBasis,
+        totalConsultations: Number(consultationsRow?.n ?? 0),
+        totalAttachments: Number(attachmentsRow?.n ?? 0),
+        totalMealPlans: Number(mealPlansRow?.n ?? 0),
+        totalAuditEvents: Number(logsRow?.n ?? 0)
+      };
+    }
+  };
+}
+
 // server/db/userDb.ts
 function adapt(db) {
   return {
@@ -7821,6 +8404,7 @@ var UserDatabases = class {
     raw.pragma("busy_timeout = 5000");
     const sql = adapt(raw);
     await migrate(sql);
+    await ensureTenantLgpdTables(sql);
     const entry = { raw, sql, queue: Promise.resolve(), lastUsed: Date.now() };
     this.open.set(userId, entry);
     this.evict();
@@ -8129,7 +8713,7 @@ var import_express2 = require("express");
 var import_express = require("express");
 
 // server/lib/googleOAuth.ts
-var import_node_crypto2 = __toESM(require("node:crypto"), 1);
+var import_node_crypto4 = __toESM(require("node:crypto"), 1);
 var STATE_TTL_MS = 10 * 60 * 1e3;
 var EXCHANGE_TTL_MS = 60 * 1e3;
 var MAX_PENDING_STATES = 1e3;
@@ -8151,16 +8735,16 @@ function getGoogleRedirectUri(appUrlOverride) {
   return `${getAppUrl(appUrlOverride)}/auth/callback`;
 }
 function sha256Hex(value) {
-  return import_node_crypto2.default.createHash("sha256").update(value, "utf8").digest("hex");
+  return import_node_crypto4.default.createHash("sha256").update(value, "utf8").digest("hex");
 }
 function verifyNonceHash(expectedHash, nonce) {
   if (!nonce) return false;
   const expectedBuf = Buffer.from(expectedHash, "utf8");
   const actualBuf = Buffer.from(sha256Hex(nonce), "utf8");
-  return expectedBuf.length === actualBuf.length && import_node_crypto2.default.timingSafeEqual(expectedBuf, actualBuf);
+  return expectedBuf.length === actualBuf.length && import_node_crypto4.default.timingSafeEqual(expectedBuf, actualBuf);
 }
 function createPkceChallenge(verifier) {
-  return import_node_crypto2.default.createHash("sha256").update(verifier, "ascii").digest("base64url");
+  return import_node_crypto4.default.createHash("sha256").update(verifier, "ascii").digest("base64url");
 }
 function createGoogleOAuthState(tenantSlug = null, mode = "popup") {
   const now = Date.now();
@@ -8172,9 +8756,9 @@ function createGoogleOAuthState(tenantSlug = null, mode = "popup") {
     if (!oldestKey) break;
     pendingStates.delete(oldestKey);
   }
-  const state = import_node_crypto2.default.randomBytes(32).toString("hex");
-  const nonce = import_node_crypto2.default.randomBytes(32).toString("hex");
-  const codeVerifier = import_node_crypto2.default.randomBytes(32).toString("base64url");
+  const state = import_node_crypto4.default.randomBytes(32).toString("hex");
+  const nonce = import_node_crypto4.default.randomBytes(32).toString("hex");
+  const codeVerifier = import_node_crypto4.default.randomBytes(32).toString("base64url");
   const codeChallenge = createPkceChallenge(codeVerifier);
   pendingStates.set(state, {
     nonceHash: sha256Hex(nonce),
@@ -8240,7 +8824,7 @@ function createOAuthExchangeCode(userId, sessionToken, mode = "popup") {
     if (!oldestKey) break;
     exchangeCodes.delete(oldestKey);
   }
-  const code = import_node_crypto2.default.randomBytes(32).toString("hex");
+  const code = import_node_crypto4.default.randomBytes(32).toString("hex");
   exchangeCodes.set(code, { userId, sessionToken, mode, expiresAt: now + EXCHANGE_TTL_MS });
   return code;
 }
@@ -9121,6 +9705,85 @@ function createAdminRouter(auth, userDbs, config) {
   router.get("/audit", (_req, res) => {
     res.json({ logs: auth.listAuditLogs(120) });
   });
+  router.get("/lgpd/overview", (_req, res) => {
+    const settings = auth.getLgpdSettings();
+    const requests = auth.listPrivacyRequests(200);
+    const users = auth.listUsersForAdmin();
+    const acceptedCurrent = users.filter(
+      (u) => u.privacy_policy_version === settings.privacyPolicyVersion && u.terms_version === settings.termsVersion
+    ).length;
+    const openRequests = requests.filter((r) => r.status === "aberto" || r.status === "em_analise").length;
+    const now = Date.now();
+    const overdueRequests = requests.filter(
+      (r) => (r.status === "aberto" || r.status === "em_analise") && new Date(r.due_at).getTime() < now
+    ).length;
+    res.json({
+      settings,
+      metrics: {
+        totalTenants: users.length,
+        acceptedCurrent,
+        pendingAcceptance: Math.max(0, users.length - acceptedCurrent),
+        totalRequests: requests.length,
+        openRequests,
+        overdueRequests
+      },
+      requests
+    });
+  });
+  router.patch("/lgpd/settings", (req, res) => {
+    const dpoName = typeof req.body?.dpoName === "string" ? req.body.dpoName.trim() : void 0;
+    const dpoEmail = typeof req.body?.dpoEmail === "string" ? req.body.dpoEmail.trim().toLowerCase() : void 0;
+    const privacyPolicyVersion = typeof req.body?.privacyPolicyVersion === "string" ? req.body.privacyPolicyVersion.trim() : void 0;
+    const termsVersion = typeof req.body?.termsVersion === "string" ? req.body.termsVersion.trim() : void 0;
+    const retentionYears = req.body?.retentionYears !== void 0 ? Number(req.body.retentionYears) : void 0;
+    if (dpoEmail !== void 0 && !EMAIL_RE.test(dpoEmail)) {
+      res.status(400).json({ error: "Informe um e-mail v\xE1lido para o Encarregado (DPO)." });
+      return;
+    }
+    if (retentionYears !== void 0 && (!Number.isFinite(retentionYears) || retentionYears < 1 || retentionYears > 50)) {
+      res.status(400).json({ error: "O prazo de reten\xE7\xE3o deve estar entre 1 e 50 anos." });
+      return;
+    }
+    const updated = auth.updateLgpdSettings({
+      dpoName,
+      dpoEmail,
+      privacyPolicyVersion,
+      termsVersion,
+      retentionYears
+    });
+    auth.recordAuditLog({
+      actorUserId: req.user.id,
+      actorEmail: req.user.email,
+      action: "lgpd_settings_updated",
+      summary: `Atualizou par\xE2metros LGPD (DPO: ${updated.dpoEmail}, Pol\xEDtica: ${updated.privacyPolicyVersion}, Reten\xE7\xE3o: ${updated.retentionYears} anos)`
+    });
+    res.json({ settings: updated });
+  });
+  router.patch("/lgpd/requests/:id", (req, res) => {
+    const id = String(req.params.id);
+    const rawStatus = req.body?.status;
+    if (rawStatus !== void 0 && !isValidDsarStatus(rawStatus)) {
+      res.status(400).json({ error: "Status de solicita\xE7\xE3o LGPD inv\xE1lido." });
+      return;
+    }
+    const responseNote = req.body?.responseNote !== void 0 ? typeof req.body.responseNote === "string" ? req.body.responseNote : null : void 0;
+    const updated = auth.updatePrivacyRequest(id, {
+      status: rawStatus,
+      responseNote
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Solicita\xE7\xE3o LGPD n\xE3o encontrada." });
+      return;
+    }
+    auth.recordAuditLog({
+      actorUserId: req.user.id,
+      actorEmail: req.user.email,
+      action: "lgpd_dsar_updated",
+      targetEmail: updated.requester_email,
+      summary: `Atualizou protocolo ${updated.protocol_code} (${updated.request_type}) para "${updated.status}"`
+    });
+    res.json({ request: updated });
+  });
   return router;
 }
 
@@ -9225,9 +9888,8 @@ function createApiRouter(auth, userDbs) {
       if (name.length < 2) throw new HttpError(400, "Informe o nome do paciente.");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(birth_date)) throw new HttpError(400, "Data de nascimento inv\xE1lida (use AAAA-MM-DD).");
       if (!VALID_SEX.has(sex)) throw new HttpError(400, "Sexo inv\xE1lido.");
-      const id = await userDbs.run(
-        req.user.id,
-        (db) => patientsRepository(db).create({
+      const id = await userDbs.run(req.user.id, async (db) => {
+        const createdId = await patientsRepository(db).create({
           name,
           birth_date,
           sex,
@@ -9235,8 +9897,15 @@ function createApiRouter(auth, userDbs) {
           email: optStr(req.body?.email),
           cpf: optStr(req.body?.cpf),
           notes: optStr(req.body?.notes)
-        })
-      );
+        });
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: "patient_created",
+          entityType: "patient",
+          entityId: createdId,
+          summary: "Cadastrou nova ficha cl\xEDnica de paciente."
+        });
+        return createdId;
+      });
       const patient = await userDbs.run(req.user.id, (db) => patientsRepository(db).get(id));
       res.status(201).json({ id, patient });
     })
@@ -9292,7 +9961,15 @@ function createApiRouter(auth, userDbs) {
     "/patients/:id",
     asyncRoute(async (req, res) => {
       const id = String(req.params.id);
-      await userDbs.run(req.user.id, (db) => patientsRepository(db).remove(id));
+      await userDbs.run(req.user.id, async (db) => {
+        await patientsRepository(db).remove(id);
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: "patient_deleted",
+          entityType: "patient",
+          entityId: id,
+          summary: "Eliminou permanentemente ficha de paciente e registros vinculados (Art. 18, VI)."
+        });
+      });
       res.json({ ok: true });
     })
   );
@@ -9475,10 +10152,19 @@ function createApiRouter(auth, userDbs) {
   router.get(
     "/attachments/:id/content",
     asyncRoute(async (req, res) => {
-      const file = await userDbs.run(
-        req.user.id,
-        (db) => attachmentsRepository(db).content(String(req.params.id))
-      );
+      const attId = String(req.params.id);
+      const file = await userDbs.run(req.user.id, async (db) => {
+        const content = await attachmentsRepository(db).content(attId);
+        if (content) {
+          await tenantLgpdRepository(db).recordAccessLog({
+            action: "attachment_downloaded",
+            entityType: "attachment",
+            entityId: attId,
+            summary: "Realizou download de anexo cl\xEDnico da ficha do paciente."
+          });
+        }
+        return content;
+      });
       if (!file) throw new HttpError(404, "Anexo n\xE3o encontrado.");
       const buffer = Buffer.from(file.content_base64, "base64");
       const safeName = file.name.replace(/["\r\n]/g, "_");
@@ -9879,6 +10565,11 @@ function createApiRouter(auth, userDbs) {
       const backup = await userDbs.run(req.user.id, async (db) => {
         const data = await backupService(db).exportData();
         await settingsRepository(db).set("last_backup_at", data.exported_at);
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: "backup_exported",
+          entityType: "backup",
+          summary: "Exportou c\xF3pia completa de backup cifr\xE1vel do consult\xF3rio."
+        });
         return data;
       });
       res.json({ backup });
@@ -9893,6 +10584,11 @@ function createApiRouter(auth, userDbs) {
           const svc = backupService(db);
           const parsed = svc.parse(raw);
           await svc.restore(parsed);
+          await tenantLgpdRepository(db).recordAccessLog({
+            action: "backup_restored",
+            entityType: "backup",
+            summary: "Restaurou backup completo do banco SQLite do consult\xF3rio."
+          });
         });
       } catch (error) {
         if (error instanceof InvalidBackupError) {
@@ -9916,6 +10612,10 @@ function createAuthRouter(auth, userDbs, config) {
     const activeTenant = req.tenant;
     const tenantMismatch = Boolean(req.user && activeTenant && activeTenant.slug !== req.user.subdomain);
     const platformSettings = auth.getPlatformSettings(config.allowRegistration);
+    const lgpdSettings = auth.getLgpdSettings();
+    const needsLegalAcceptance = Boolean(
+      req.user && (req.user.privacy_policy_version !== lgpdSettings.privacyPolicyVersion || req.user.terms_version !== lgpdSettings.termsVersion)
+    );
     res.json({
       user: req.user ?? null,
       allowRegistration: platformSettings.allowRegistration,
@@ -9931,7 +10631,11 @@ function createAuthRouter(auth, userDbs, config) {
         owner_name: activeTenant.info?.owner_name ?? null
       } : null,
       tenantMismatch,
-      userTenantUrl: req.user ? buildTenantUrl(req.user.subdomain, config.baseDomain, config.appUrl) : null
+      userTenantUrl: req.user ? buildTenantUrl(req.user.subdomain, config.baseDomain, config.appUrl) : null,
+      lgpd: {
+        ...lgpdSettings,
+        needsLegalAcceptance
+      }
     });
   });
   router.post(
@@ -9981,6 +10685,10 @@ function createAuthRouter(auth, userDbs, config) {
       const password = typeof req.body?.password === "string" ? req.body.password : "";
       const clinicName = typeof req.body?.clinicName === "string" ? req.body.clinicName.trim() : "";
       const rawSubdomain = typeof req.body?.subdomain === "string" ? req.body.subdomain.trim().toLowerCase() : "";
+      const acceptedPrivacy = req.body?.acceptedPrivacy;
+      if (acceptedPrivacy === false) {
+        throw new HttpError(400, "\xC9 necess\xE1rio aceitar a Pol\xEDtica de Privacidade e os Termos de Uso para criar sua conta.");
+      }
       if (name.length < 2) throw new HttpError(400, "Informe seu nome (m\xEDnimo 2 caracteres).");
       if (!EMAIL_RE2.test(email)) throw new HttpError(400, "Informe um e-mail v\xE1lido.");
       if (password.length < MIN_PASSWORD) {
@@ -9998,15 +10706,29 @@ function createAuthRouter(auth, userDbs, config) {
         }
         subdomain = check.slug;
       }
-      const user = await auth.createUser(name, email, password, {
+      let user = await auth.createUser(name, email, password, {
         subdomain,
         clinicName: clinicName || null
       });
+      const lgpdSettings = auth.getLgpdSettings();
+      if (acceptedPrivacy === true) {
+        const updated = auth.recordUserLegalAcceptance({
+          userId: user.id,
+          privacyVersion: lgpdSettings.privacyPolicyVersion,
+          termsVersion: lgpdSettings.termsVersion,
+          ipHash: hashIpForAudit(req.ip, `${config.ownerEmail}:${config.appUrl}`),
+          userAgent: req.get("user-agent") ?? null
+        });
+        if (updated) user = updated;
+      }
       await userDbs.run(user.id, async (db) => {
         const settings = settingsRepository(db);
         const current = await settings.all();
         await settings.set("profile", { ...current.profile, name: user.name });
         await settings.set("onboarding_done", true);
+        if (acceptedPrivacy === true) {
+          await settings.set("privacy_accepted_version", lgpdSettings.privacyPolicyVersion);
+        }
       });
       const { token, expires } = auth.createSession(user.id, req.get("user-agent"));
       setSessionCookie(req, res, token, expires, config);
@@ -10059,6 +10781,10 @@ function createAuthRouter(auth, userDbs, config) {
           status: existing.status,
           plan_tier: existing.plan_tier,
           is_admin: existing.is_admin,
+          privacy_policy_version: existing.privacy_policy_version,
+          privacy_accepted_at: existing.privacy_accepted_at,
+          terms_version: existing.terms_version,
+          terms_accepted_at: existing.terms_accepted_at,
           created_at: existing.created_at
         },
         sessionToken: token
@@ -10149,6 +10875,329 @@ function createAuthRouter(auth, userDbs, config) {
   return router;
 }
 
+// server/routes/lgpd.ts
+var import_express5 = require("express");
+var EMAIL_RE3 = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function createLgpdRouter(auth, userDbs, config) {
+  const router = (0, import_express5.Router)();
+  const dsarLimiter = rateLimit(15, 15 * 6e4);
+  const ipSalt = `${config.ownerEmail}:${config.appUrl}`;
+  router.get("/lgpd/policy-info", (_req, res) => {
+    const lgpd = auth.getLgpdSettings();
+    res.json({
+      ...lgpd,
+      cookiePolicy: {
+        usesTrackingCookies: false,
+        usesAdvertisingCookies: false,
+        items: [
+          {
+            name: "opennutri_session",
+            kind: "Cookie HttpOnly (estritamente necess\xE1rio)",
+            purpose: "Mant\xE9m a sess\xE3o autenticada do nutricionista com prote\xE7\xE3o contra acesso por scripts.",
+            duration: `${config.sessionDays} dias ou at\xE9 sair da conta`
+          },
+          {
+            name: "oauth_state_nonce",
+            kind: "Cookie HttpOnly tempor\xE1rio (seguran\xE7a)",
+            purpose: "Protege o login com Google OAuth 2.0 contra ataques CSRF durante o redirecionamento.",
+            duration: "10 minutos"
+          },
+          {
+            name: "nutrivinculo_theme / nutrivinculo_cookie_notice_v1",
+            kind: "Armazenamento local (prefer\xEAncia visual)",
+            purpose: "Lembra o tema claro/escuro e o registro de leitura deste aviso de cookies.",
+            duration: "Persistente at\xE9 limpeza pelo navegador"
+          }
+        ]
+      }
+    });
+  });
+  router.post(
+    "/lgpd/requests",
+    dsarLimiter,
+    asyncRoute(async (req, res) => {
+      const requesterName = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      const requesterEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      const rawRole = req.body?.role ?? "visitante";
+      const rawType = req.body?.requestType;
+      const details = typeof req.body?.details === "string" ? req.body.details.trim() : "";
+      if (requesterName.length < 2) {
+        throw new HttpError(400, "Informe seu nome completo para registrar a solicita\xE7\xE3o.");
+      }
+      if (!EMAIL_RE3.test(requesterEmail)) {
+        throw new HttpError(400, "Informe um e-mail v\xE1lido para retorno do Encarregado (DPO).");
+      }
+      if (!isValidDsarRole(rawRole)) {
+        throw new HttpError(400, "Perfil de titular inv\xE1lido.");
+      }
+      if (!isValidDsarType(rawType)) {
+        throw new HttpError(400, "Selecione um tipo de direito LGPD v\xE1lido (Art. 18).");
+      }
+      if (details.length < 10) {
+        throw new HttpError(400, "Descreva sua solicita\xE7\xE3o com pelo menos 10 caracteres.");
+      }
+      const created = auth.createPrivacyRequest({
+        requesterName,
+        requesterEmail,
+        requesterRole: rawRole,
+        requestType: rawType,
+        details
+      });
+      res.status(201).json({
+        ok: true,
+        protocolCode: created.protocol_code,
+        dueAt: created.due_at,
+        request: created
+      });
+    })
+  );
+  router.post(
+    "/lgpd/accept-terms",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const lgpd = auth.getLgpdSettings();
+      const updated = auth.recordUserLegalAcceptance({
+        userId: req.user.id,
+        privacyVersion: lgpd.privacyPolicyVersion,
+        termsVersion: lgpd.termsVersion,
+        ipHash: hashIpForAudit(req.ip, ipSalt),
+        userAgent: req.get("user-agent") ?? null
+      });
+      await userDbs.run(req.user.id, async (db) => {
+        await settingsRepository(db).set("privacy_accepted_version", lgpd.privacyPolicyVersion);
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: "legal_terms_accepted",
+          entityType: "account",
+          entityId: req.user.id,
+          summary: `Aceite registrado da Pol\xEDtica de Privacidade (${lgpd.privacyPolicyVersion}) e DPA (${lgpd.termsVersion}).`
+        });
+      });
+      res.json({ ok: true, user: updated });
+    })
+  );
+  router.get(
+    "/lgpd/overview",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const lgpdSettings = auth.getLgpdSettings();
+      const consentLogs = auth.listUserConsentLogs(req.user.id, 30);
+      const tenantData = await userDbs.run(req.user.id, async (db) => {
+        const lgpdRepo = tenantLgpdRepository(db);
+        const settings = await settingsRepository(db).all();
+        const [ropa, recentLogs] = await Promise.all([
+          lgpdRepo.getRopaSummary(),
+          lgpdRepo.listAccessLogs({ limit: 40 })
+        ]);
+        return {
+          ropa,
+          recentLogs,
+          lastBackupAt: settings.last_backup_at,
+          privacyAcceptedVersion: settings.privacy_accepted_version
+        };
+      });
+      const acceptedLatest = req.user.privacy_policy_version === lgpdSettings.privacyPolicyVersion && req.user.terms_version === lgpdSettings.termsVersion;
+      res.json({
+        policy: lgpdSettings,
+        account: {
+          privacy_policy_version: req.user.privacy_policy_version,
+          privacy_accepted_at: req.user.privacy_accepted_at,
+          terms_version: req.user.terms_version,
+          terms_accepted_at: req.user.terms_accepted_at,
+          acceptedLatest
+        },
+        consentLogs,
+        ...tenantData
+      });
+    })
+  );
+  router.get(
+    "/lgpd/my-data",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const lgpdSettings = auth.getLgpdSettings();
+      const consentLogs = auth.listUserConsentLogs(req.user.id, 100);
+      const sessions = auth.listSessions(req.user.id, req.sessionId);
+      const clinicSummary = await userDbs.run(req.user.id, async (db) => {
+        const lgpdRepo = tenantLgpdRepository(db);
+        const settings = await settingsRepository(db).all();
+        const ropa = await lgpdRepo.getRopaSummary();
+        await lgpdRepo.recordAccessLog({
+          action: "account_data_exported",
+          entityType: "account",
+          entityId: req.user.id,
+          summary: "Exportou relat\xF3rio de dados cadastrais e ROPA da conta profissional (Art. 18, II e V)."
+        });
+        return {
+          profile: settings.profile,
+          theme: settings.theme,
+          last_backup_at: settings.last_backup_at,
+          ropa
+        };
+      });
+      res.json({
+        format: "nutrivinculo-lgpd-account-report-v1",
+        legal_reference: "Lei n\xBA 13.709/2018 (LGPD) \u2014 Art. 18 (Direitos do Titular) e Art. 37 (ROPA)",
+        exported_at: (/* @__PURE__ */ new Date()).toISOString(),
+        dpo: {
+          name: lgpdSettings.dpoName,
+          email: lgpdSettings.dpoEmail
+        },
+        account: {
+          id: req.user.id,
+          name: req.user.name,
+          email: req.user.email,
+          subdomain: req.user.subdomain,
+          clinic_name: req.user.clinic_name,
+          auth_provider: req.user.auth_provider,
+          plan_tier: req.user.plan_tier,
+          privacy_policy_version: req.user.privacy_policy_version,
+          privacy_accepted_at: req.user.privacy_accepted_at,
+          terms_version: req.user.terms_version,
+          terms_accepted_at: req.user.terms_accepted_at,
+          created_at: req.user.created_at
+        },
+        consent_logs: consentLogs,
+        active_sessions: sessions,
+        clinic_ropa: clinicSummary
+      });
+    })
+  );
+  router.get(
+    "/lgpd/audit-logs",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = typeof req.query["patientId"] === "string" ? req.query["patientId"].trim() : "";
+      const limit = Math.min(Number(req.query["limit"] ?? 50) || 50, 200);
+      const logs = await userDbs.run(
+        req.user.id,
+        (db) => tenantLgpdRepository(db).listAccessLogs({ entityId: patientId || void 0, limit })
+      );
+      res.json({ logs });
+    })
+  );
+  router.get(
+    "/patients/:id/lgpd/consent",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = String(req.params.id);
+      const payload = await userDbs.run(req.user.id, async (db) => {
+        const patient = await patientsRepository(db).get(patientId);
+        if (!patient) return null;
+        const lgpdRepo = tenantLgpdRepository(db);
+        const [consent, logs] = await Promise.all([
+          lgpdRepo.getPatientConsent(patientId),
+          lgpdRepo.listAccessLogs({ entityId: patientId, limit: 25 })
+        ]);
+        return {
+          consent,
+          isMinor: isMinorBirthDate(patient.birth_date),
+          termVersion: CURRENT_PATIENT_TERM_VERSION,
+          logs
+        };
+      });
+      if (!payload) throw new HttpError(404, "Paciente n\xE3o encontrado.");
+      res.json(payload);
+    })
+  );
+  router.put(
+    "/patients/:id/lgpd/consent",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = String(req.params.id);
+      const result = await userDbs.run(req.user.id, async (db) => {
+        const patient = await patientsRepository(db).get(patientId);
+        if (!patient) return null;
+        const isMinor = isMinorBirthDate(patient.birth_date);
+        const guardianName = typeof req.body?.guardian_name === "string" ? req.body.guardian_name.trim() : null;
+        const guardianCpf = typeof req.body?.guardian_cpf === "string" ? req.body.guardian_cpf.trim() : null;
+        const purpose = typeof req.body?.purpose === "string" ? req.body.purpose.trim() : null;
+        const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : null;
+        const validation = validatePatientConsentInput({
+          legalBasis: req.body?.legal_basis,
+          status: req.body?.status,
+          isMinor,
+          guardianName
+        });
+        if (!validation.ok) {
+          throw new HttpError(400, validation.error);
+        }
+        const lgpdRepo = tenantLgpdRepository(db);
+        const consent = await lgpdRepo.upsertPatientConsent({
+          patientId,
+          legalBasis: validation.legalBasis,
+          status: validation.status,
+          isMinor,
+          guardianName,
+          guardianCpf,
+          purpose,
+          notes
+        });
+        await lgpdRepo.recordAccessLog({
+          action: validation.status === "revogado" ? "consent_revoked" : "consent_recorded",
+          entityType: "consent",
+          entityId: patientId,
+          summary: `Base legal atualizada (${validation.legalBasis}) com status "${validation.status}"${isMinor ? " (menor \u2014 Art. 14)" : ""}.`
+        });
+        return { consent, isMinor };
+      });
+      if (!result) throw new HttpError(404, "Paciente n\xE3o encontrado.");
+      res.json(result);
+    })
+  );
+  router.post(
+    "/patients/:id/lgpd/reveal-cpf",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = String(req.params.id);
+      const found = await userDbs.run(req.user.id, async (db) => {
+        const patient = await patientsRepository(db).get(patientId);
+        if (!patient) return false;
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: "cpf_revealed",
+          entityType: "patient",
+          entityId: patientId,
+          summary: "Visualizou CPF completo na ficha cadastral (acesso auditado)."
+        });
+        return true;
+      });
+      if (!found) throw new HttpError(404, "Paciente n\xE3o encontrado.");
+      res.json({ ok: true });
+    })
+  );
+  router.get(
+    "/patients/:id/lgpd/export",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = String(req.params.id);
+      const dossier = await userDbs.run(
+        req.user.id,
+        (db) => tenantLgpdRepository(db).exportPatientPortability(patientId)
+      );
+      if (!dossier) throw new HttpError(404, "Paciente n\xE3o encontrado.");
+      res.json({ dossier });
+    })
+  );
+  router.post(
+    "/patients/:id/lgpd/anonymize",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patientId = String(req.params.id);
+      const confirm = req.body?.confirm === true;
+      if (!confirm) {
+        throw new HttpError(400, "Confirme explicitamente que deseja anonimizar os dados pessoais deste paciente.");
+      }
+      const outcome = await userDbs.run(req.user.id, async (db) => {
+        const patient = await patientsRepository(db).get(patientId);
+        if (!patient) return null;
+        return tenantLgpdRepository(db).anonymizePatient(patientId);
+      });
+      if (!outcome) throw new HttpError(404, "Paciente n\xE3o encontrado.");
+      res.json({ ok: true, ...outcome });
+    })
+  );
+  return router;
+}
+
 // server/app.ts
 function normalizeOrigin(raw) {
   try {
@@ -10198,12 +11247,16 @@ function isSameHostOrigin(originHeader, req) {
 function createApp(config, options = {}) {
   const auth = new AuthStore(config.dataDir, config.sessionDays, config.ownerEmail);
   const userDbs = new UserDatabases(import_node_path4.default.join(config.dataDir, "usuarios"));
-  const app = (0, import_express5.default)();
+  const app = (0, import_express6.default)();
   app.disable("x-powered-by");
   if (config.trustProxy) app.set("trust proxy", 1);
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "same-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+    if (isHttpsRequest(req, config)) {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     const originHeader = req.get("origin");
     if (originHeader) {
       res.setHeader("Vary", "Origin");
@@ -10228,7 +11281,7 @@ function createApp(config, options = {}) {
     }
     next();
   });
-  app.use(import_express5.default.json({ limit: "50mb" }));
+  app.use(import_express6.default.json({ limit: "50mb" }));
   app.use((0, import_cookie_parser.default)());
   app.use(attachTenant(auth, config));
   app.use(attachSession(auth));
@@ -10244,10 +11297,11 @@ function createApp(config, options = {}) {
   app.use("/api", requireCsrfHeader);
   app.use("/api/auth", createAuthRouter(auth, userDbs, config));
   app.use("/api/admin", createAdminRouter(auth, userDbs, config));
+  app.use("/api", createLgpdRouter(auth, userDbs, config));
   app.use("/api", createApiRouter(auth, userDbs));
   if (import_node_fs4.default.existsSync(import_node_path4.default.join(config.clientDist, "index.html"))) {
     app.use(
-      import_express5.default.static(config.clientDist, {
+      import_express6.default.static(config.clientDist, {
         maxAge: "7d",
         index: false,
         setHeaders(res, filePath) {

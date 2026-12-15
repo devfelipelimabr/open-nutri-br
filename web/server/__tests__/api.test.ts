@@ -744,4 +744,191 @@ describe('NutriVínculo Web API', () => {
       true,
     );
   });
+
+  it('atende adequação LGPD: consentimento, Art. 14 menores, CPF auditado, portabilidade, anonimização, ROPA e canal DSAR/DPO', async () => {
+    // 1. Transparência pública, cabeçalhos de segurança e canal DSAR (Art. 9, 18 e 41).
+    const policyRes = await request(instance.app)
+      .get('/api/lgpd/policy-info')
+      .set('X-Forwarded-Proto', 'https')
+      .expect(200);
+    expect(policyRes.body.dpoEmail).toBeTruthy();
+    expect(policyRes.body.cookiePolicy.usesTrackingCookies).toBe(false);
+    expect(policyRes.headers['permissions-policy']).toContain('camera=()');
+    expect(policyRes.headers['strict-transport-security']).toContain('max-age=31536000');
+
+    const dsarRes = await request(instance.app)
+      .post('/api/lgpd/requests')
+      .set(CSRF)
+      .send({
+        name: 'Mariana Titular',
+        email: 'mariana@titular.br',
+        role: 'paciente',
+        requestType: 'portabilidade',
+        details: 'Solicito cópia estruturada dos meus dados cadastrais e atendimentos.',
+      })
+      .expect(201);
+    expect(dsarRes.body.protocolCode).toMatch(/^LGPD-\d{4}-[A-F0-9]{6}$/);
+    expect(dsarRes.body.dueAt).toBeTruthy();
+    const dsarId = dsarRes.body.request.id as string;
+
+    // 2. Cadastro bloqueia acceptedPrivacy === false e registra prova de aceite quando acceptedPrivacy === true.
+    await request(instance.app)
+      .post('/api/auth/register')
+      .set(CSRF)
+      .send({
+        name: 'Dra. Sem Aceite',
+        email: 'semaceite@clinica.br',
+        password: 'senha-segura-123',
+        acceptedPrivacy: false,
+      })
+      .expect(400);
+
+    const nutriAgent = request.agent(instance.app);
+    const nutriReg = await nutriAgent
+      .post('/api/auth/register')
+      .set(CSRF)
+      .send({
+        name: 'Dra. Sofia Mendes',
+        email: 'sofia@clinica.br',
+        password: 'senha-segura-123',
+        clinicName: 'Clínica Sofia',
+        subdomain: 'clinica-sofia',
+        acceptedPrivacy: true,
+      })
+      .expect(201);
+    expect(nutriReg.body.user.privacy_policy_version).toBe('2026-04-v1');
+    expect(nutriReg.body.user.terms_version).toBe('2026-04-v1');
+
+    const meRes = await nutriAgent.get('/api/auth/me').expect(200);
+    expect(meRes.body.lgpd.needsLegalAcceptance).toBe(false);
+
+    // 3. Paciente menor de 18 anos exige responsável legal (Art. 14).
+    const minorYear = new Date().getUTCFullYear() - 10;
+    const minorPatient = await nutriAgent
+      .post('/api/patients')
+      .set(CSRF)
+      .send({
+        name: 'Pedro Menor',
+        birth_date: `${minorYear}-04-15`,
+        sex: 'male',
+        cpf: '123.456.789-01',
+        phone: '(11) 99999-0000',
+        email: 'responsavel@familia.br',
+        notes: 'Acompanhamento pediátrico',
+      })
+      .expect(201);
+    const pid = minorPatient.body.id as string;
+
+    await nutriAgent
+      .put(`/api/patients/${pid}/lgpd/consent`)
+      .set(CSRF)
+      .send({ legal_basis: 'consentimento', status: 'ativo' })
+      .expect(400);
+
+    const savedConsent = await nutriAgent
+      .put(`/api/patients/${pid}/lgpd/consent`)
+      .set(CSRF)
+      .send({
+        legal_basis: 'consentimento',
+        status: 'ativo',
+        guardian_name: 'Carla Mendes (Mãe)',
+        purpose: 'Acompanhamento nutricional pediátrico',
+      })
+      .expect(200);
+    expect(savedConsent.body.isMinor).toBe(true);
+    expect(savedConsent.body.consent.guardian_name).toBe('Carla Mendes (Mãe)');
+
+    // 4. Consulta, anexo e revelação auditada de CPF.
+    await nutriAgent
+      .post('/api/consultations')
+      .set(CSRF)
+      .send({
+        patient_id: pid,
+        occurred_at: new Date().toISOString(),
+        kind: 'consulta',
+        weight_kg: 32.5,
+        height_cm: 138,
+        complaint: 'Avaliação de crescimento',
+      })
+      .expect(201);
+
+    await nutriAgent
+      .post(`/api/patients/${pid}/attachments`)
+      .set(CSRF)
+      .send({
+        name: 'exame-sangue.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('hemograma').toString('base64'),
+      })
+      .expect(201);
+
+    await nutriAgent.post(`/api/patients/${pid}/lgpd/reveal-cpf`).set(CSRF).expect(200);
+
+    // 5. Portabilidade individual (Art. 18, V) e relatório ROPA / conta (Art. 37).
+    const exportRes = await nutriAgent.get(`/api/patients/${pid}/lgpd/export`).expect(200);
+    expect(exportRes.body.dossier.format).toBe('nutrivinculo-lgpd-portability-v1');
+    expect(exportRes.body.dossier.patient.name).toBe('Pedro Menor');
+    expect(exportRes.body.dossier.consultations).toHaveLength(1);
+
+    const overviewRes = await nutriAgent.get('/api/lgpd/overview').expect(200);
+    expect(overviewRes.body.ropa.totalPatients).toBe(1);
+    expect(overviewRes.body.ropa.activeConsents).toBe(1);
+    expect(overviewRes.body.ropa.minorsCount).toBe(1);
+    expect(overviewRes.body.ropa.minorsPendingGuardian).toBe(0);
+    expect(overviewRes.body.recentLogs.some((l: { action: string }) => l.action === 'cpf_revealed')).toBe(true);
+
+    const myDataRes = await nutriAgent.get('/api/lgpd/my-data').expect(200);
+    expect(myDataRes.body.format).toBe('nutrivinculo-lgpd-account-report-v1');
+    expect(myDataRes.body.consent_logs.length).toBeGreaterThanOrEqual(2);
+
+    // 6. Anonimização irreversível (Art. 12 e Art. 18, IV) preserva antropometria e apaga PII + anexos.
+    await nutriAgent.post(`/api/patients/${pid}/lgpd/anonymize`).set(CSRF).send({ confirm: false }).expect(400);
+    const anonRes = await nutriAgent
+      .post(`/api/patients/${pid}/lgpd/anonymize`)
+      .set(CSRF)
+      .send({ confirm: true })
+      .expect(200);
+    expect(anonRes.body.anonymizedName).toMatch(/^Paciente Anonimizado #/);
+    expect(anonRes.body.deletedAttachments).toBe(1);
+
+    const afterAnon = await nutriAgent.get(`/api/patients/${pid}`).expect(200);
+    expect(afterAnon.body.patient.cpf).toBeNull();
+    expect(afterAnon.body.patient.phone).toBeNull();
+    expect(afterAnon.body.patient.email).toBeNull();
+    expect(afterAnon.body.counts.consultations).toBe(1);
+    expect(afterAnon.body.counts.attachments).toBe(0);
+
+    // 7. Governança DPO/DSAR restrita ao Owner (felipelima85@gmail.com).
+    await nutriAgent.get('/api/admin/lgpd/overview').expect(403);
+
+    const ownerAgent = request.agent(instance.app);
+    await ownerAgent
+      .post('/api/auth/register')
+      .set(CSRF)
+      .send({
+        name: 'Felipe Lima',
+        email: 'felipelima85@gmail.com',
+        password: 'owner-senha-segura-123',
+        acceptedPrivacy: true,
+      })
+      .expect(201);
+
+    const adminLgpd = await ownerAgent.get('/api/admin/lgpd/overview').expect(200);
+    expect(adminLgpd.body.metrics.openRequests).toBe(1);
+    expect(adminLgpd.body.requests).toHaveLength(1);
+
+    await ownerAgent
+      .patch(`/api/admin/lgpd/requests/${dsarId}`)
+      .set(CSRF)
+      .send({ status: 'concluido', responseNote: 'Orientado a solicitar portabilidade junto à clínica.' })
+      .expect(200);
+
+    const updatedDpo = await ownerAgent
+      .patch('/api/admin/lgpd/settings')
+      .set(CSRF)
+      .send({ dpoEmail: 'dpo@nutrivinculo.com.br', retentionYears: 20 })
+      .expect(200);
+    expect(updatedDpo.body.settings.dpoEmail).toBe('dpo@nutrivinculo.com.br');
+  });
 });
+

@@ -3,6 +3,7 @@ import type { ServerConfig } from '../config';
 import { AuthStore, MIN_PASSWORD } from '../db/authStore';
 import type { UserDatabases } from '../db/userDb';
 import { getGoogleRedirectUri } from '../lib/googleOAuth';
+import { hashIpForAudit } from '../lib/lgpdRules';
 import { buildTenantUrl, validateSubdomain } from '../lib/tenant';
 import {
   asyncRoute,
@@ -25,6 +26,12 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
     const activeTenant = req.tenant;
     const tenantMismatch = Boolean(req.user && activeTenant && activeTenant.slug !== req.user.subdomain);
     const platformSettings = auth.getPlatformSettings(config.allowRegistration);
+    const lgpdSettings = auth.getLgpdSettings();
+    const needsLegalAcceptance = Boolean(
+      req.user &&
+        (req.user.privacy_policy_version !== lgpdSettings.privacyPolicyVersion ||
+          req.user.terms_version !== lgpdSettings.termsVersion),
+    );
 
     res.json({
       user: req.user ?? null,
@@ -44,6 +51,10 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
         : null,
       tenantMismatch,
       userTenantUrl: req.user ? buildTenantUrl(req.user.subdomain, config.baseDomain, config.appUrl) : null,
+      lgpd: {
+        ...lgpdSettings,
+        needsLegalAcceptance,
+      },
     });
   });
 
@@ -100,6 +111,11 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const clinicName = typeof req.body?.clinicName === 'string' ? req.body.clinicName.trim() : '';
       const rawSubdomain = typeof req.body?.subdomain === 'string' ? req.body.subdomain.trim().toLowerCase() : '';
+      const acceptedPrivacy = req.body?.acceptedPrivacy;
+
+      if (acceptedPrivacy === false) {
+        throw new HttpError(400, 'É necessário aceitar a Política de Privacidade e os Termos de Uso para criar sua conta.');
+      }
 
       if (name.length < 2) throw new HttpError(400, 'Informe seu nome (mínimo 2 caracteres).');
       if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Informe um e-mail válido.');
@@ -120,10 +136,22 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
         subdomain = check.slug;
       }
 
-      const user = await auth.createUser(name, email, password, {
+      let user = await auth.createUser(name, email, password, {
         subdomain,
         clinicName: clinicName || null,
       });
+
+      const lgpdSettings = auth.getLgpdSettings();
+      if (acceptedPrivacy === true) {
+        const updated = auth.recordUserLegalAcceptance({
+          userId: user.id,
+          privacyVersion: lgpdSettings.privacyPolicyVersion,
+          termsVersion: lgpdSettings.termsVersion,
+          ipHash: hashIpForAudit(req.ip, `${config.ownerEmail}:${config.appUrl}`),
+          userAgent: req.get('user-agent') ?? null,
+        });
+        if (updated) user = updated;
+      }
 
       // Inicializa o banco SQLite individual do profissional com o nome no perfil.
       await userDbs.run(user.id, async (db) => {
@@ -131,6 +159,9 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
         const current = await settings.all();
         await settings.set('profile', { ...current.profile, name: user.name });
         await settings.set('onboarding_done', true);
+        if (acceptedPrivacy === true) {
+          await settings.set('privacy_accepted_version', lgpdSettings.privacyPolicyVersion);
+        }
       });
 
       const { token, expires } = auth.createSession(user.id, req.get('user-agent'));
@@ -191,6 +222,10 @@ export function createAuthRouter(auth: AuthStore, userDbs: UserDatabases, config
           status: existing.status,
           plan_tier: existing.plan_tier,
           is_admin: existing.is_admin,
+          privacy_policy_version: existing.privacy_policy_version,
+          privacy_accepted_at: existing.privacy_accepted_at,
+          terms_version: existing.terms_version,
+          terms_accepted_at: existing.terms_accepted_at,
           created_at: existing.created_at,
         },
         sessionToken: token,

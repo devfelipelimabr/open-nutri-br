@@ -68,6 +68,7 @@ export function AuthPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [googleConnecting, setGoogleConnecting] = useState(false);
@@ -311,6 +312,10 @@ export function AuthPage() {
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (mode === 'register' && !acceptedPrivacy) {
+      setError('Para criar sua conta, confirme a leitura da Política de Privacidade (LGPD) e dos Termos de Uso.');
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === 'register') {
@@ -320,6 +325,7 @@ export function AuthPage() {
           password,
           clinicName: clinicName.trim() || undefined,
           subdomain: subdomain.trim() || undefined,
+          acceptedPrivacy: true,
         });
       } else {
         await login(email, password);
@@ -516,6 +522,29 @@ export function AuthPage() {
             />
           </div>
 
+          {mode === 'register' && (
+            <label className="lgpd-consent-check" htmlFor="auth-accept-privacy">
+              <input
+                id="auth-accept-privacy"
+                type="checkbox"
+                checked={acceptedPrivacy}
+                onChange={(e) => setAcceptedPrivacy(e.target.checked)}
+                required
+              />
+              <span>
+                Li e aceito a{' '}
+                <Link to="/privacidade" target="_blank" rel="noreferrer">
+                  Política de Privacidade (LGPD)
+                </Link>{' '}
+                e os{' '}
+                <Link to="/termos" target="_blank" rel="noreferrer">
+                  Termos de Uso e Acordo de Tratamento de Dados (DPA)
+                </Link>
+                .
+              </span>
+            </label>
+          )}
+
           {error && (
             <div className="callout callout-danger" role="alert">
               {error}
@@ -533,8 +562,9 @@ export function AuthPage() {
         </form>
 
         <p className="subtle small" style={{ marginTop: 18, marginBottom: 0 }}>
-          Cada profissional tem um subdomínio exclusivo e banco SQLite isolado no servidor. Seus pacientes,
-          atendimentos e planos ficam acessíveis somente na sua conta.
+          Cada profissional tem um subdomínio exclusivo e banco SQLite isolado no servidor. Ao continuar, aplicam-se a{' '}
+          <Link to="/privacidade">Política de Privacidade (LGPD)</Link> e os{' '}
+          <Link to="/termos">Termos de Uso (DPA)</Link>.
         </p>
 
         {!tenant && (

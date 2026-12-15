@@ -12,6 +12,7 @@ import {
   type PlanTier,
   type UserRole,
 } from '../lib/adminRules';
+import { isValidDsarStatus } from '../lib/lgpdRules';
 import { buildTenantUrl, validateSubdomain } from '../lib/tenant';
 import { asyncRoute, HttpError, requireAdmin } from '../middleware/auth';
 import { settingsRepository } from '../shared';
@@ -464,6 +465,105 @@ export function createAdminRouter(auth: AuthStore, userDbs: UserDatabases, confi
 
   router.get('/audit', (_req, res) => {
     res.json({ logs: auth.listAuditLogs(120) });
+  });
+
+  // ── LGPD Governança SaaS (DPO, DSAR e Conformidade Agregada) ─────────────
+
+  router.get('/lgpd/overview', (_req, res) => {
+    const settings = auth.getLgpdSettings();
+    const requests = auth.listPrivacyRequests(200);
+    const users = auth.listUsersForAdmin();
+
+    const acceptedCurrent = users.filter(
+      (u) => u.privacy_policy_version === settings.privacyPolicyVersion && u.terms_version === settings.termsVersion,
+    ).length;
+    const openRequests = requests.filter((r) => r.status === 'aberto' || r.status === 'em_analise').length;
+    const now = Date.now();
+    const overdueRequests = requests.filter(
+      (r) => (r.status === 'aberto' || r.status === 'em_analise') && new Date(r.due_at).getTime() < now,
+    ).length;
+
+    res.json({
+      settings,
+      metrics: {
+        totalTenants: users.length,
+        acceptedCurrent,
+        pendingAcceptance: Math.max(0, users.length - acceptedCurrent),
+        totalRequests: requests.length,
+        openRequests,
+        overdueRequests,
+      },
+      requests,
+    });
+  });
+
+  router.patch('/lgpd/settings', (req, res) => {
+    const dpoName = typeof req.body?.dpoName === 'string' ? req.body.dpoName.trim() : undefined;
+    const dpoEmail = typeof req.body?.dpoEmail === 'string' ? req.body.dpoEmail.trim().toLowerCase() : undefined;
+    const privacyPolicyVersion =
+      typeof req.body?.privacyPolicyVersion === 'string' ? req.body.privacyPolicyVersion.trim() : undefined;
+    const termsVersion = typeof req.body?.termsVersion === 'string' ? req.body.termsVersion.trim() : undefined;
+    const retentionYears = req.body?.retentionYears !== undefined ? Number(req.body.retentionYears) : undefined;
+
+    if (dpoEmail !== undefined && !EMAIL_RE.test(dpoEmail)) {
+      res.status(400).json({ error: 'Informe um e-mail válido para o Encarregado (DPO).' });
+      return;
+    }
+    if (retentionYears !== undefined && (!Number.isFinite(retentionYears) || retentionYears < 1 || retentionYears > 50)) {
+      res.status(400).json({ error: 'O prazo de retenção deve estar entre 1 e 50 anos.' });
+      return;
+    }
+
+    const updated = auth.updateLgpdSettings({
+      dpoName,
+      dpoEmail,
+      privacyPolicyVersion,
+      termsVersion,
+      retentionYears,
+    });
+
+    auth.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'lgpd_settings_updated',
+      summary: `Atualizou parâmetros LGPD (DPO: ${updated.dpoEmail}, Política: ${updated.privacyPolicyVersion}, Retenção: ${updated.retentionYears} anos)`,
+    });
+
+    res.json({ settings: updated });
+  });
+
+  router.patch('/lgpd/requests/:id', (req, res) => {
+    const id = String(req.params.id);
+    const rawStatus = req.body?.status;
+    if (rawStatus !== undefined && !isValidDsarStatus(rawStatus)) {
+      res.status(400).json({ error: 'Status de solicitação LGPD inválido.' });
+      return;
+    }
+    const responseNote =
+      req.body?.responseNote !== undefined
+        ? typeof req.body.responseNote === 'string'
+          ? req.body.responseNote
+          : null
+        : undefined;
+
+    const updated = auth.updatePrivacyRequest(id, {
+      status: rawStatus,
+      responseNote,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Solicitação LGPD não encontrada.' });
+      return;
+    }
+
+    auth.recordAuditLog({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'lgpd_dsar_updated',
+      targetEmail: updated.requester_email,
+      summary: `Atualizou protocolo ${updated.protocol_code} (${updated.request_type}) para "${updated.status}"`,
+    });
+
+    res.json({ request: updated });
   });
 
   return router;

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AuthStore } from '../db/authStore';
+import { tenantLgpdRepository } from '../db/lgpdStore';
 import type { UserDatabases } from '../db/userDb';
 import { asyncRoute, HttpError, requireAuth } from '../middleware/auth';
 import {
@@ -142,8 +143,8 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
       if (!/^\d{4}-\d{2}-\d{2}$/.test(birth_date)) throw new HttpError(400, 'Data de nascimento inválida (use AAAA-MM-DD).');
       if (!VALID_SEX.has(sex)) throw new HttpError(400, 'Sexo inválido.');
 
-      const id = await userDbs.run(req.user!.id, (db) =>
-        patientsRepository(db).create({
+      const id = await userDbs.run(req.user!.id, async (db) => {
+        const createdId = await patientsRepository(db).create({
           name,
           birth_date,
           sex,
@@ -151,8 +152,15 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
           email: optStr(req.body?.email),
           cpf: optStr(req.body?.cpf),
           notes: optStr(req.body?.notes),
-        }),
-      );
+        });
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: 'patient_created',
+          entityType: 'patient',
+          entityId: createdId,
+          summary: 'Cadastrou nova ficha clínica de paciente.',
+        });
+        return createdId;
+      });
       const patient = await userDbs.run(req.user!.id, (db) => patientsRepository(db).get(id));
       res.status(201).json({ id, patient });
     }),
@@ -213,7 +221,15 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
     '/patients/:id',
     asyncRoute(async (req, res) => {
       const id = String(req.params.id);
-      await userDbs.run(req.user!.id, (db) => patientsRepository(db).remove(id));
+      await userDbs.run(req.user!.id, async (db) => {
+        await patientsRepository(db).remove(id);
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: 'patient_deleted',
+          entityType: 'patient',
+          entityId: id,
+          summary: 'Eliminou permanentemente ficha de paciente e registros vinculados (Art. 18, VI).',
+        });
+      });
       res.json({ ok: true });
     }),
   );
@@ -417,9 +433,19 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
   router.get(
     '/attachments/:id/content',
     asyncRoute(async (req, res) => {
-      const file = await userDbs.run(req.user!.id, (db) =>
-        attachmentsRepository(db).content(String(req.params.id)),
-      );
+      const attId = String(req.params.id);
+      const file = await userDbs.run(req.user!.id, async (db) => {
+        const content = await attachmentsRepository(db).content(attId);
+        if (content) {
+          await tenantLgpdRepository(db).recordAccessLog({
+            action: 'attachment_downloaded',
+            entityType: 'attachment',
+            entityId: attId,
+            summary: 'Realizou download de anexo clínico da ficha do paciente.',
+          });
+        }
+        return content;
+      });
       if (!file) throw new HttpError(404, 'Anexo não encontrado.');
 
       const buffer = Buffer.from(file.content_base64, 'base64');
@@ -861,6 +887,11 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
       const backup = await userDbs.run(req.user!.id, async (db) => {
         const data = await backupService(db).exportData();
         await settingsRepository(db).set('last_backup_at', data.exported_at);
+        await tenantLgpdRepository(db).recordAccessLog({
+          action: 'backup_exported',
+          entityType: 'backup',
+          summary: 'Exportou cópia completa de backup cifrável do consultório.',
+        });
         return data;
       });
       res.json({ backup });
@@ -876,6 +907,11 @@ export function createApiRouter(auth: AuthStore, userDbs: UserDatabases): Router
           const svc = backupService(db);
           const parsed = svc.parse(raw);
           await svc.restore(parsed);
+          await tenantLgpdRepository(db).recordAccessLog({
+            action: 'backup_restored',
+            entityType: 'backup',
+            summary: 'Restaurou backup completo do banco SQLite do consultório.',
+          });
         });
       } catch (error) {
         if (error instanceof InvalidBackupError) {
